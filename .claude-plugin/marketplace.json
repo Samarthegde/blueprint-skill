@@ -1,0 +1,12 @@
+{
+  "name": "blueprint",
+  "owner": { "name": "Samarth Kombemane" },
+  "description": "The Blueprint plugin for spec-driven development",
+  "plugins": [
+    {
+      "name": "blueprint",
+      "source": "./",
+      "description": "Spec-driven development that asks before it codes. Code stays locked until you accept the trade-offs."
+    }
+  ]
+}

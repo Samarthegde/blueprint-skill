@@ -1,0 +1,69 @@
+# Blueprint
+
+A Claude Code plugin that asks before it codes. You describe a feature, Claude asks the
+questions a senior engineer would, shows what each choice costs, and writes a short spec. Code
+stays locked until you accept the trade-offs. Then Claude builds it and checks that it works.
+
+It is made for developers, including junior ones, who want to own a feature from idea to
+working code and be able to explain why it is built that way.
+
+## Install
+
+You need Claude Code and Python 3 (available as `python3`). From a clone of this repository:
+
+```
+claude plugin marketplace add ./blueprint-skill
+claude plugin install blueprint@blueprint
+```
+
+## Use
+
+```
+/blueprint:blueprint let customers export their orders
+```
+
+Claude can also start it by itself when you ask for a new feature. Claude Code may ask your
+permission first. If you say no, Blueprint does not run and nothing is locked. In unattended
+runs (`claude -p`), add `Skill` to `--allowedTools` or start it with the command above.
+
+1. **Look.** Claude reads your code first, so it does not ask what the code already answers.
+2. **Ask.** A few questions at a time, each with a reason and a recommended answer.
+3. **Research.** When Claude is not sure, it says so and gives you a guide: where to look, how
+   to judge what you find, and what to bring back.
+4. **Compare.** For each big decision: what you gain, what you give up, and when it breaks.
+5. **Accept.** Read `specs/<feature>.md`, then type `I accept the trade-offs in <feature>`.
+6. **Build and verify.** Every acceptance criterion needs recorded evidence before it is done.
+
+## The lock
+
+There is no skip option. While code is locked, Claude can read, run simple read-only commands,
+and write files in `specs/`. The spec is refused if a trade-off is missing or a question is
+still open. If the accepted part of the spec changes during the build, the code locks again.
+
+To drop a feature, type `cancel blueprint`. This also removes the lock.
+
+The lock applies to the whole project folder, so other Claude sessions there are locked too.
+
+**What it does not do.** It keeps an assistant from drifting into code early. It is not a
+security sandbox. Tools from MCP servers that write files are not blocked, and once code is
+unlocked, normal Claude Code permissions apply. If `python3` is missing, the lock cannot run.
+
+## Develop
+
+```
+python3 -m unittest discover -s tests
+claude plugin validate .
+claude --plugin-dir .
+```
+
+| Path | What it is |
+|---|---|
+| `skills/blueprint/SKILL.md` | The process Claude follows |
+| `skills/blueprint/templates/spec.md` | The spec format |
+| `skills/blueprint/references/` | The question menu and the research guide format |
+| `scripts/blueprint.py` | The lock |
+| `hooks/hooks.json` | Connects the lock to Claude Code |
+
+## License
+
+MIT

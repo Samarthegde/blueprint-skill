@@ -1,0 +1,16 @@
+{
+  "name": "blueprint",
+  "version": "0.1.0",
+  "description": "Spec-driven development that asks before it codes. Code stays locked until you accept the trade-offs.",
+  "icon": "./.claude-plugin/icon.png",
+  "author": {
+    "name": "Samarth Kombemane"
+  },
+  "license": "MIT",
+  "keywords": [
+    "spec-driven-development",
+    "planning",
+    "trade-offs",
+    "learning"
+  ]
+}

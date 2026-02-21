@@ -1,0 +1,28 @@
+{
+  "description": "Keeps code locked until the user accepts the spec's trade-offs",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash|PowerShell|Monitor",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/blueprint.py\" gate",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/blueprint.py\" prompt",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}
