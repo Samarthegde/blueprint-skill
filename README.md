@@ -31,9 +31,32 @@ runs (`claude -p`), add `Skill` to `--allowedTools` or start it with the command
 3. **Research.** When Claude is not sure, it says so and gives you a guide: where to look, how
    to judge what you find, and what to bring back.
 4. **Compare.** For each big decision: what you gain, what you give up, and when it breaks.
-5. **Accept.** Read `specs/<feature>.md`, then type `I accept the trade-offs in <feature>`.
+5. **Accept.** Read `requirements.md` and `tests.md`, then type `I accept the trade-offs in <feature>`.
 6. **Build and verify.** Every acceptance criterion needs recorded evidence before it is done.
 7. **Record.** Decisions that will outlive the feature are saved as decision records.
+
+## The files
+
+Each feature gets a folder, `specs/<feature>/`:
+
+| File | Written | Holds | After you accept |
+|---|---|---|---|
+| `requirements.md` | After the questions | Why, non-goals, decisions, acceptance criteria | Locked |
+| `tests.md` | Before you accept | How each criterion will be proven | Locked |
+| `tasks.md` | After you accept, before any code | Steps, files each may change, results | Changes freely |
+
+If the project has no `AGENTS.md` or `CLAUDE.md`, Claude offers to create them, so that every agent
+knows how to run the project and what not to break.
+
+## Staying on plan
+
+- **Reminder.** When a session starts, resumes or is compacted, Claude is shown the current task,
+  the non-goals and the acceptance criteria again.
+- **Scope check.** If Claude edits a file the current task does not list, it is told to justify
+  the file or undo the edit. This is a warning, not a block. It does not see files changed
+  by shell commands.
+- **Test plan.** `tests.md` is locked before the code is written. The test code itself is not
+  locked, so Claude compares the two before finishing.
 
 ## Decision records (ADRs)
 
@@ -49,8 +72,9 @@ decision, Blueprint writes a new record and marks the old one as superseded.
 ## The lock
 
 There is no skip option. While code is locked, Claude can read, run simple read-only commands,
-and write files in `specs/`. The spec is refused if a trade-off is missing or a question is
-still open. If the accepted part of the spec changes during the build, the code locks again.
+and write the spec files. The spec is refused if a trade-off or a planned test is missing, or a
+question is still open. If `requirements.md` or `tests.md` changes during the build, the code
+locks again.
 
 To drop a feature, type `cancel blueprint`. This also removes the lock.
 
@@ -71,10 +95,10 @@ claude --plugin-dir .
 | Path | What it is |
 |---|---|
 | `skills/blueprint/SKILL.md` | The process Claude follows |
-| `skills/blueprint/templates/` | The spec and decision record formats |
+| `skills/blueprint/templates/` | The formats for every file Blueprint writes |
 | `skills/blueprint/references/` | The question menu and the research guide format |
-| `scripts/blueprint.py` | The lock |
-| `hooks/hooks.json` | Connects the lock to Claude Code |
+| `scripts/blueprint.py` | The lock, the reminder and the scope check |
+| `hooks/hooks.json` | Connects that script to Claude Code |
 
 ## License
 

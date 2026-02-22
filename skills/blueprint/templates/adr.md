@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** <fill: YYYY-MM-DD>
-- **Spec:** <fill: specs/feature.md, decision D1>
+- **Spec:** <fill: specs/feature/requirements.md, decision D1>
 - **Replaces:** <fill: the older record this one supersedes, or "Nothing">
 
 ## Context

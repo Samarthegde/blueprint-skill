@@ -38,27 +38,3 @@
 ## Open questions
 
 <fill: "None", or one line per item: "- [ ] R1: question". Tick it with the answer and its source.>
-
-<!-- blueprint:progress -->
-
-Everything above this line is what was accepted. Changing it locks the code again.
-
-Status: Draft
-
-## Tasks
-
-- [ ] 1. <fill: small step that leaves the project working> (AC1)
-
-## Verification
-
-- [ ] AC1: 
-
-## Decision records
-
-None yet. One line per lasting decision, such as "- D1: docs/adr/0001-short-title.md".
-
-## Owner notes
-
-- Where to start reading:
-- How to tell it is broken:
-- How to turn it off or undo it:

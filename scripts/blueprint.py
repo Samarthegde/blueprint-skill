@@ -2,12 +2,19 @@
 """Blueprint's lock: no code changes until the user accepts the spec's trade-offs.
 
   arm      run when the skill loads; locks the project, or reports current progress
-  gate     PreToolUse hook; blocks edits and non-read-only commands while locked
   check    run by Claude before asking for acceptance; reports what the spec still lacks
-  prompt   UserPromptSubmit hook; the only place acceptance or cancellation happens
   finish   run by Claude after verification; closes the blueprint
 
-This stops an assistant from drifting into code early. It is not a security sandbox.
+Hooks:
+  gate     PreToolUse; blocks edits and non-read-only commands while locked
+  scope    PostToolUse; warns when an edited file is not listed in the current task
+  remind   SessionStart; reloads the plan after a resume or a compaction
+  prompt   UserPromptSubmit; the only place acceptance or cancellation happens
+
+A spec is a folder, specs/<feature>/. requirements.md and tests.md are what the user accepts,
+so changing them locks the code again. tasks.md is written after that and changes freely.
+
+This stops an assistant from drifting. It is not a security sandbox.
 """
 import hashlib
 import json
@@ -15,12 +22,16 @@ import os
 import re
 import sys
 from datetime import date
+from fnmatch import fnmatch
 from pathlib import Path
 
-MARKER = "<!-- blueprint:progress -->"
+ACCEPTED_FILES = ("requirements.md", "tests.md")
+SPEC_FILES = (*ACCEPTED_FILES, "tasks.md")
 SECTIONS = ["Why", "Goals", "Non-goals", "How it works", "Decisions",
             "Acceptance criteria", "Risks", "Open questions"]
 DECISION_FIELDS = ["Chosen", "Why", "You give up", "Breaks when", "Rejected", "Lasting"]
+TEST_FIELDS = ["Check", "Expect", "Edge cases"]
+RECORD_FOLDERS = {"adr", "adrs", "decisions"}
 
 ACCEPT = re.compile(r"\s*i accept the trade-?\s?offs (?:in|for) ([a-z0-9][a-z0-9-]*)[.!]?\s*", re.I)
 CANCEL = re.compile(r"\s*cancel (?:the )?blueprint[.!]?\s*", re.I)
@@ -61,19 +72,19 @@ def save_state(root, state):
     path.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
 
 
-def spec_path(root, feature):
-    return root / "specs" / f"{feature}.md"
-
-
 # --- reading a spec ----------------------------------------------------------
 
-def split_spec(text):
-    contract, _, progress = text.partition(MARKER)
-    return contract, progress
+def read_spec(root, feature, name):
+    """The text of one spec file, or "" if it does not exist yet."""
+    try:
+        return (root / "specs" / feature / name).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return ""
 
 
-def contract_hash(text):
-    return hashlib.sha256(split_spec(text)[0].strip().encode()).hexdigest()
+def accepted_hash(root, feature):
+    parts = [read_spec(root, feature, name).strip() for name in ACCEPTED_FILES]
+    return hashlib.sha256("\0".join(parts).encode()).hexdigest()
 
 
 def section(text, name):
@@ -81,13 +92,19 @@ def section(text, name):
     return match.group(1).strip() if match else None
 
 
-def criteria(contract):
-    return re.findall(r"^- (AC\d+):", section(contract, "Acceptance criteria") or "", re.M)
+def has_field(block, field):
+    """The field has a value on its own line or in an indented list below it."""
+    return re.search(rf"^- \*\*{field}:\*\*(?:[ \t]*|[ \t]*\n+[ \t]+)\S", block, re.M)
 
 
-def decisions(contract):
+def criteria(requirements):
+    return re.findall(r"^- (AC\d+):", section(requirements, "Acceptance criteria") or "", re.M)
+
+
+def decisions(requirements):
     """Each decision as (label, text), such as ("D1", "D1: ...")."""
-    blocks = re.split(r"^### (?=D\d+)", section(contract, "Decisions") or "", flags=re.M)[1:]
+    text = section(requirements, "Decisions") or ""
+    blocks = re.split(r"^### (?=D\d+)", text, flags=re.M)[1:]
     return [(re.match(r"D\d+", block).group(), block) for block in blocks]
 
 
@@ -97,14 +114,100 @@ def lasting(block):
     return match.group(1).lower() == "yes" if match else None
 
 
-def record_problems(root, feature, contract, progress):
+def planned_tests(tests):
+    """The planned test for each criterion, such as {"AC1": "AC1: ..."}."""
+    blocks = re.split(r"^## (?=AC\d+)", tests, flags=re.M)[1:]
+    return {re.match(r"AC\d+", block).group(): block for block in blocks}
+
+
+def spec_problems(requirements, tests):
+    """Reasons this spec is not ready to be accepted."""
+    problems = []
+    for name, text in (("requirements.md", requirements), ("tests.md", tests)):
+        if not text.strip():
+            problems.append(f"{name} is missing or empty")
+        elif "<fill:" in text:
+            problems.append(f"{name} still has template placeholders (<fill: ...>)")
+    if not requirements.strip():
+        return problems
+
+    for name in SECTIONS:
+        if not section(requirements, name):
+            problems.append(f"section '{name}' is missing or empty")
+
+    if not decisions(requirements):
+        problems.append("no decisions are recorded (### D1: ...)")
+    for label, block in decisions(requirements):
+        for field in DECISION_FIELDS:
+            if not has_field(block, field):
+                problems.append(f"{label} does not say '{field}'")
+            elif field == "Lasting" and lasting(block) is None:
+                problems.append(f"{label}: 'Lasting' must start with Yes or No")
+
+    for item in re.findall(r"^- \[ \] *(.*)", section(requirements, "Open questions") or "", re.M):
+        problems.append(f"open question not answered: {item}")
+
+    wanted, planned = criteria(requirements), planned_tests(tests)
+    if not wanted:
+        problems.append("no acceptance criteria are recorded (- AC1: ...)")
+    for label in wanted:
+        if label not in planned:
+            problems.append(f"tests.md does not say how {label} will be proven (## {label}: ...)")
+            continue
+        for field in TEST_FIELDS:
+            if not has_field(planned[label], field):
+                problems.append(f"the test for {label} does not say '{field}'")
+    for label in planned:
+        if label not in wanted:
+            problems.append(f"tests.md covers {label}, which is not in requirements.md")
+    return problems
+
+
+def read_tasks(tasks):
+    """Each task as {"name", "done", "files"}; files is None when the task has no Files line."""
+    found = []
+    pattern = r"^- \[([ xX])\] (T\d+:.*)\n?((?:(?:[ \t]+.*|[ \t]*)(?:\n|\Z))*)"
+    for mark, name, details in re.findall(pattern, section(tasks, "Tasks") or "", re.M):
+        line = re.search(r"^[ \t]+- (?:\*\*)?Files:(?:\*\*)?[ \t]*(\S.*)", details, re.M)
+        files = None
+        if line:
+            files = []
+            for part in filter(str.strip, line.group(1).split(",")):
+                files += re.findall(r"`([^`]+)`", part) or [part.split()[0]]
+        found.append({"name": name.strip(), "done": mark != " ", "files": files})
+    return found
+
+
+def current_task(tasks):
+    return next((task for task in tasks if not task["done"]), None)
+
+
+def task_problems(tasks_text):
+    """Reasons tasks.md is not ready for building to start."""
+    tasks = read_tasks(tasks_text)
+    if not tasks:
+        return ["tasks.md has no tasks yet (- [ ] T1: ...)"]
+    problems = [f"{t['name'].split(':')[0]} has no 'Files:' line" for t in tasks if not t["files"]]
+    if "<fill:" in tasks_text:
+        problems.append("tasks.md still has template placeholders (<fill: ...>)")
+    return problems
+
+
+def is_accepted(root, state):
+    """Accepted, and what was accepted has not changed since."""
+    feature = state.get("feature")
+    return (state.get("status") == "accepted" and bool(feature)
+            and accepted_hash(root, feature) == state.get("hash"))
+
+
+def record_problems(root, feature, requirements, tasks):
     """Lasting decisions that do not have a finished decision record (ADR)."""
     problems = []
-    for label, block in decisions(contract):
+    for label, block in decisions(requirements):
         if not lasting(block):
             continue
-        match = re.search(rf"^- {label}:[ \t]*(\S+\.md)\b",
-                          section(progress, "Decision records") or "", re.M)
+        match = re.search(rf"^- {label}:[ \t]*`?([^\s`]+\.md)\b",
+                          section(tasks, "Decision records") or "", re.M)
         if not match:
             problems.append(f"{label} is lasting but no record is listed under Decision records")
             continue
@@ -115,48 +218,9 @@ def record_problems(root, feature, contract, progress):
         record = path.read_text(encoding="utf-8")
         if "<fill:" in record:
             problems.append(f"{label}: {match.group(1)} still has template placeholders")
-        if f"specs/{feature}.md" not in record:
-            problems.append(f"{label}: {match.group(1)} does not link to specs/{feature}.md")
+        if f"specs/{feature}/" not in record:
+            problems.append(f"{label}: {match.group(1)} does not link to specs/{feature}/")
     return problems
-
-
-def spec_problems(text):
-    """Reasons this spec is not ready to be accepted."""
-    contract, _ = split_spec(text)
-    problems = []
-    if MARKER not in text:
-        problems.append(f"the line {MARKER} is missing")
-    for name in SECTIONS:
-        if not section(contract, name):
-            problems.append(f"section '{name}' is missing or empty")
-    if "<fill:" in contract:
-        problems.append("template placeholders (<fill: ...>) are still there")
-
-    if not decisions(contract):
-        problems.append("no decisions are recorded (### D1: ...)")
-    for label, block in decisions(contract):
-        for field in DECISION_FIELDS:
-            if not re.search(rf"^- \*\*{field}:\*\*(?:[ \t]*|[ \t]*\n+[ \t]+)\S", block, re.M):
-                problems.append(f"{label} does not say '{field}'")
-            elif field == "Lasting" and lasting(block) is None:
-                problems.append(f"{label}: 'Lasting' must start with Yes or No")
-
-    if not criteria(contract):
-        problems.append("no acceptance criteria are recorded (- AC1: ...)")
-    for item in re.findall(r"^- \[ \] *(.*)", section(contract, "Open questions") or "", re.M):
-        problems.append(f"open question not answered: {item}")
-    return problems
-
-
-def is_unlocked(root, state):
-    """Accepted, and the accepted part of the spec has not changed since."""
-    if state.get("status") != "accepted":
-        return False
-    try:
-        text = spec_path(root, state["feature"]).read_text(encoding="utf-8")
-    except (OSError, KeyError):
-        return False
-    return contract_hash(text) == state.get("hash")
 
 
 # --- read-only shell commands ------------------------------------------------
@@ -251,7 +315,7 @@ def is_spec_check(command):
             and os.path.realpath(script) == os.path.realpath(__file__))
 
 
-# --- commands ----------------------------------------------------------------
+# --- hooks -------------------------------------------------------------------
 
 def deny(reason):
     print(json.dumps({"hookSpecificOutput": {
@@ -261,45 +325,108 @@ def deny(reason):
     }}))
 
 
-def tell(context, to_user):
-    print(json.dumps({
-        "systemMessage": to_user,
-        "hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": context},
-    }))
+def tell(event_name, context, to_user=None):
+    output = {"hookSpecificOutput": {"hookEventName": event_name, "additionalContext": context}}
+    if to_user:
+        output["systemMessage"] = to_user
+    print(json.dumps(output))
+
+
+def edited_file(event, root):
+    """The real path of the file a tool call edits, or None for other tools."""
+    args = event.get("tool_input") or {}
+    path = args.get("file_path") or args.get("notebook_path")
+    return Path(os.path.realpath(root / path)) if path else None
+
+
+def bullets(problems):
+    return "\n".join(f"- {p}" for p in problems)
 
 
 def gate(event, root):
     state = load_state(root)
     if state is None:
         return
-    tool, args = event.get("tool_name", ""), event.get("tool_input") or {}
-    is_file_tool = "file_path" in args or "notebook_path" in args
-
-    if is_file_tool:
-        target = Path(args.get("file_path") or args.get("notebook_path"))
-        target = Path(os.path.realpath(root / target))
-        if target.is_relative_to(root / ".blueprint"):
-            return deny("Blueprint: its state is changed only by the user's own messages.")
-    elif ".blueprint/" in args.get("command", ""):
+    target = edited_file(event, root)
+    command = (event.get("tool_input") or {}).get("command", "")
+    if ".blueprint/" in command or (target and target.is_relative_to(root / ".blueprint")):
         return deny("Blueprint: its state is changed only by the user's own messages.")
 
-    if is_unlocked(root, state):
+    accepted = is_accepted(root, state)
+    problems = task_problems(read_spec(root, state["feature"], "tasks.md")) if accepted else []
+    if accepted and not problems:
         return
-    if is_file_tool:
-        if target.parent == root / "specs" and target.suffix == ".md":
+    if target:
+        if target.parent.parent == root / "specs" and target.name in SPEC_FILES:
             return
-    elif tool in ("Bash", "Monitor"):
-        command = args.get("command", "")
+    elif event.get("tool_name") in ("Bash", "Monitor"):
         if is_read_only(command) or is_spec_check(command):
             return
 
+    allowed = ("You may read, run simple one-line read-only commands (ls, cat, grep, git log...), "
+               "and write requirements.md, tests.md and tasks.md in specs/<feature>/. "
+               "Do not look for a way around this. ")
+    if accepted:
+        return deny(f"Blueprint: the trade-offs are accepted, but specs/{state['feature']}/tasks.md "
+                    f"must be ready before any code changes:\n{bullets(problems)}\n{allowed}")
     why = "the user has not accepted the trade-offs yet"
     if state.get("status") == "accepted":
-        why = "the accepted part of the spec changed, so the user must accept it again"
-    deny(f"Blueprint: code is locked because {why}. You may read, run simple one-line read-only "
-         "commands (ls, cat, grep, git log...), and write specs/<feature>.md. Do not look for a "
-         "way around this. Continue the questions, or show the trade-offs and ask the user to "
-         "type: I accept the trade-offs in <feature>")
+        why = "requirements.md or tests.md changed, so the user must accept them again"
+    deny(f"Blueprint: code is locked because {why}. {allowed}Continue the questions, or show the "
+         "trade-offs and ask the user to type: I accept the trade-offs in <feature>")
+
+
+def scope(event, root):
+    state = load_state(root)
+    target = edited_file(event, root)
+    if state is None or not target or not is_accepted(root, state):
+        return
+    if not target.is_relative_to(root):
+        return
+    path = target.relative_to(root)
+    if path.parts[0] == "specs" or path.parent.name in RECORD_FOLDERS:
+        return
+    tasks_file = f"specs/{state['feature']}/tasks.md"
+    task = current_task(read_tasks(read_spec(root, state["feature"], "tasks.md")))
+    if task is None:
+        return tell("PostToolUse", f"Blueprint scope check: you edited {path}, but every task in "
+                    f"{tasks_file} is done. Add a task for this change, or undo it.")
+    for pattern in task["files"] or []:
+        pattern = pattern.removeprefix("./")
+        if fnmatch(path.as_posix(), pattern) or path.is_relative_to(pattern.rstrip("/")):
+            return
+    tell("PostToolUse", f"Blueprint scope check: you edited {path}, which is not listed for the "
+         f"current task ({task['name']}). Stop and decide. If the task needs it, add it to that "
+         f"task's Files line in {tasks_file} and tell the user why. If not, undo the edit.")
+
+
+def remind(event, root):
+    state = load_state(root)
+    if state is None:
+        return
+    reload = ("If you no longer have the Blueprint steps, load the blueprint skill again; it "
+              "continues from here.")
+    if not is_accepted(root, state):
+        return tell("SessionStart", "Blueprint is running and code is LOCKED until the user accepts "
+                    f"the trade-offs. {drafts(root)} {reload}")
+    feature = state["feature"]
+    requirements = read_spec(root, feature, "requirements.md")
+    tasks = read_tasks(read_spec(root, feature, "tasks.md"))
+    task = current_task(tasks)
+    now = "all tasks are done; continue with verification" if tasks else "write tasks.md"
+    if task:
+        now = f"{task['name']}\nFiles: {', '.join(task['files'] or ['not listed'])}"
+    tell("SessionStart", f"""Blueprint is building '{feature}'. The user accepted this plan, so follow it.
+
+Current task ({sum(t['done'] for t in tasks)} of {len(tasks)} done): {now}
+
+Do NOT build these (non-goals):
+{section(requirements, 'Non-goals')}
+
+Acceptance criteria:
+{section(requirements, 'Acceptance criteria')}
+
+Read specs/{feature}/ before you continue. Changing requirements.md or tests.md locks the code. {reload}""")
 
 
 def prompt(event, root):
@@ -310,30 +437,41 @@ def prompt(event, root):
 
     if CANCEL.fullmatch(text):
         state_path(root).unlink()
-        return tell("The user cancelled the blueprint. Do not build the feature. Keep the spec "
-                    "file and set its Status line to Cancelled.",
-                    "Blueprint cancelled. The lock is off and the spec file is kept.")
+        return tell("UserPromptSubmit",
+                    "The user cancelled the blueprint. Do not build the feature. Keep its spec "
+                    "folder and record 'Status: Cancelled' at the top of tasks.md there.",
+                    "Blueprint cancelled. The lock is off and the spec is kept.")
 
     match = ACCEPT.fullmatch(text)
     if not match:
         return
     feature = match.group(1).lower()
-    try:
-        spec = spec_path(root, feature).read_text(encoding="utf-8")
-    except OSError:
-        return tell(f"NOT accepted: specs/{feature}.md does not exist. Code is still locked.",
-                    f"Blueprint: specs/{feature}.md does not exist. Code is still locked.")
-    problems = spec_problems(spec)
+    if not (root / "specs" / feature).is_dir():
+        return tell("UserPromptSubmit",
+                    f"NOT accepted: specs/{feature}/ does not exist. Code is still locked.",
+                    f"Blueprint: specs/{feature}/ does not exist. Code is still locked.")
+    problems = spec_problems(*(read_spec(root, feature, name) for name in ACCEPTED_FILES))
     if problems:
-        listed = "\n".join(f"- {p}" for p in problems)
-        return tell(f"NOT accepted. Code is still locked. Fix these with the user:\n{listed}",
-                    f"Blueprint: the spec is not ready, so code is still locked.\n{listed}")
-    save_state(root, {"status": "accepted", "feature": feature, "hash": contract_hash(spec),
-                      "accepted_on": date.today().isoformat()})
-    tell(f"The user accepted the trade-offs in specs/{feature}.md. Code is unlocked. Go to the "
-         "Build step. Edit only below the progress marker; changing anything above it locks "
-         "the code again.",
-         f"Blueprint: trade-offs accepted for {feature}. Code is unlocked.")
+        return tell("UserPromptSubmit",
+                    f"NOT accepted. Code is still locked. Fix these with the user:\n{bullets(problems)}",
+                    f"Blueprint: the spec is not ready, so code is still locked.\n{bullets(problems)}")
+    save_state(root, {"status": "accepted", "feature": feature,
+                      "hash": accepted_hash(root, feature), "accepted_on": date.today().isoformat()})
+    tell("UserPromptSubmit",
+         f"The user accepted the trade-offs in specs/{feature}/. Go to the Build step: write "
+         "tasks.md first, which unlocks the code. Do not edit requirements.md or tests.md; "
+         "changing them locks the code again.",
+         f"Blueprint: trade-offs accepted for {feature}.")
+
+
+# --- commands run by the skill -----------------------------------------------
+
+def drafts(root):
+    names = sorted(path.parent.name for path in root.glob("specs/*/requirements.md")
+                   if not (path.parent / "tasks.md").exists())
+    if names:
+        return "Drafts: " + ", ".join(f"specs/{name}/" for name in names) + "."
+    return "No requirements are written yet."
 
 
 def arm(root):
@@ -341,22 +479,19 @@ def arm(root):
     if state is None:
         save_state(root, {"status": "locked"})
         print("Code is now LOCKED. This is a new blueprint. Start at step 1.")
-    elif is_unlocked(root, state):
-        print(f"specs/{state['feature']}.md is already accepted and code is UNLOCKED. Read it and "
-              "continue at the Build step. A different feature must wait until this one is "
-              "finished, or the user types: cancel blueprint")
+    elif is_accepted(root, state):
+        print(f"specs/{state['feature']}/ is already ACCEPTED. Read it and continue at the Build "
+              "step. A different feature must wait until this one is finished, or the user types: "
+              "cancel blueprint")
     else:
-        print("A blueprint is already in progress and code is LOCKED. Look in specs/ for the "
-              "draft and continue from where it stopped.")
+        print("A blueprint is already in progress and code is LOCKED. "
+              f"{drafts(root)} Continue from where it stopped.")
 
 
 def check(root, feature):
-    try:
-        problems = spec_problems(spec_path(root, feature).read_text(encoding="utf-8"))
-    except OSError:
-        sys.exit(f"specs/{feature}.md does not exist.")
+    problems = spec_problems(*(read_spec(root, feature, name) for name in ACCEPTED_FILES))
     if problems:
-        sys.exit("Not ready to be accepted:\n" + "\n".join(f"- {p}" for p in problems))
+        sys.exit(f"specs/{feature}/ is not ready to be accepted:\n{bullets(problems)}")
     print("Ready. The user can now be asked to accept it.")
 
 
@@ -364,32 +499,36 @@ def finish(root):
     state = load_state(root)
     if state is None:
         sys.exit("No blueprint is running.")
-    if not is_unlocked(root, state):
+    if not is_accepted(root, state):
         sys.exit("Cannot finish: the current spec has not been accepted.")
-    contract, progress = split_spec(
-        spec_path(root, state["feature"]).read_text(encoding="utf-8"))
-    missing = [ac for ac in criteria(contract)
-               if not re.search(rf"^- \[x\] {ac}:[ \t]*\S", progress, re.M | re.I)]
-    if missing:
-        sys.exit("Cannot finish: no passing evidence recorded for " + ", ".join(missing))
-    problems = record_problems(root, state["feature"], contract, progress)
+    feature = state["feature"]
+    requirements = read_spec(root, feature, "requirements.md")
+    text = read_spec(root, feature, "tasks.md")
+    results = section(text, "Results") or ""
+
+    problems = task_problems(text)
+    problems += [f"task not done: {task['name']}" for task in read_tasks(text) if not task["done"]]
+    problems += [f"no passing evidence for {label} under Results" for label in criteria(requirements)
+                 if not re.search(rf"^- \[x\] {label}:[ \t]*\S", results, re.M | re.I)]
+    problems += record_problems(root, feature, requirements, text)
     if problems:
-        sys.exit("Cannot finish:\n" + "\n".join(f"- {p}" for p in problems))
+        sys.exit(f"Cannot finish:\n{bullets(problems)}")
     state_path(root).unlink()
-    print(f"Finished {state['feature']}. Every acceptance criterion has recorded evidence.")
+    print(f"Finished {feature}. Every acceptance criterion has recorded evidence.")
+
+
+HOOKS = {"gate": gate, "scope": scope, "remind": remind, "prompt": prompt}
+COMMANDS = {"arm": arm, "check": check, "finish": finish}
 
 
 def main():
-    command = sys.argv[1] if len(sys.argv) > 1 else ""
-    if command in ("gate", "prompt"):
+    name, *args = sys.argv[1:] or [""]
+    project = os.environ.get("CLAUDE_PROJECT_DIR")
+    if name in HOOKS:
         event = json.load(sys.stdin)
-        root = find_root(os.environ.get("CLAUDE_PROJECT_DIR") or event.get("cwd") or ".")
-        (gate if command == "gate" else prompt)(event, root)
-    elif command == "check" and len(sys.argv) == 3:
-        check(find_root(os.environ.get("CLAUDE_PROJECT_DIR") or "."), sys.argv[2])
-    elif command in ("arm", "finish"):
-        root = find_root(os.environ.get("CLAUDE_PROJECT_DIR") or ".")
-        (arm if command == "arm" else finish)(root)
+        HOOKS[name](event, find_root(project or event.get("cwd") or "."))
+    elif name in COMMANDS and len(args) == (name == "check"):
+        COMMANDS[name](find_root(project or "."), *args)
     else:
         sys.exit(__doc__)
 

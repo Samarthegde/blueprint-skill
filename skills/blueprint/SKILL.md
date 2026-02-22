@@ -26,10 +26,14 @@ why it is built this way, what it costs, and how to fix it. So explain as you go
 words, and define a technical term the first time you use it.
 
 A hook blocks code changes until the user accepts the trade-offs. While locked you can read,
-run simple read-only commands, and write `specs/<feature>.md`. Never work around the lock, and
-never write the acceptance sentence as if the user had said it.
+run simple read-only commands, and write the spec files in `specs/<feature>/`. Never work around
+the lock, and never write the acceptance sentence as if the user had said it.
 
 ## 1. Look before asking
+
+First read every file in `${CLAUDE_PLUGIN_ROOT}/skills/blueprint/references/` and
+`${CLAUDE_PLUGIN_ROOT}/skills/blueprint/templates/`, all in this turn. The later steps use them,
+and reading them in a later turn would interrupt the user with a permission request.
 
 Read the code this feature touches, and how similar things are already done. Never ask what the
 repo can answer.
@@ -38,6 +42,14 @@ Look for decision records (ADRs), usually in `docs/adr/`, `docs/decisions/` or `
 the ones that touch this feature. Treat accepted ones as settled: follow them and do not ask
 about them again. If the request conflicts with one, tell the user which one, why it was decided,
 and what has changed since. Replacing it is then a decision for this spec.
+
+If the project has neither `AGENTS.md` nor `CLAUDE.md`, offer once to create them, and explain that
+they tell every AI agent how this project works. If the user agrees, make it a task: the first
+one if the project already has code, or the last one if it is new. Use
+[templates/agents.md](${CLAUDE_PLUGIN_ROOT}/skills/blueprint/templates/agents.md) for `AGENTS.md`, and make `CLAUDE.md`
+the single line `@AGENTS.md` so there is one source. Write only commands you have run and rules
+you have seen in the code, and keep it under a page. If either file exists already, follow it and
+leave it alone.
 
 Then tell the user in a few sentences what you found and what you think they
 want, so they can correct you early.
@@ -66,7 +78,7 @@ limits, library behaviour, security, legal rules, or what real users need.
 
 Check the repo first. If that does not settle it, give the user a research guide, following
 [references/research-guide.md](${CLAUDE_PLUGIN_ROOT}/skills/blueprint/references/research-guide.md), and add the item to Open
-questions in the spec as `- [ ] R1: ...`. An unchecked item keeps the code locked.
+questions in `requirements.md` as `- [ ] R1: ...`. An unchecked item keeps the code locked.
 
 When the user returns, check that what they found answers the question, explain what it means
 for the design, and tick the item with the answer and its source. If they get stuck, make the
@@ -86,11 +98,18 @@ have none or one.
 
 ## 5. Write the spec
 
-Copy the structure of [templates/spec.md](${CLAUDE_PLUGIN_ROOT}/skills/blueprint/templates/spec.md) into `specs/<feature>.md`, with a
-lowercase hyphenated name. Keep it short enough that the user will really read it. Every
-acceptance criterion must be something you can run or observe.
+Make a folder `specs/<feature>/`, with a lowercase hyphenated name, and write two files:
 
-Reread it as if you had never seen this conversation, and fix whatever would be unclear. Then
+1. `requirements.md`, using [templates/requirements.md](${CLAUDE_PLUGIN_ROOT}/skills/blueprint/templates/requirements.md): why,
+   goals, non-goals, decisions, acceptance criteria and risks. Every criterion must be something
+   you can run or observe. Name in the non-goals what an eager developer might add anyway.
+2. `tests.md`, using [templates/tests.md](${CLAUDE_PLUGIN_ROOT}/skills/blueprint/templates/tests.md): how each criterion will be
+   proven, including the edge and failure cases. It comes before the code so that the tests
+   check what was agreed, not what was built.
+
+Do not write `tasks.md` yet. Keep both files short enough that the user will really read them.
+
+Reread them as if you had never seen this conversation, and fix whatever would be unclear. Then
 run this on its own, and fix what it reports before asking the user to accept:
 
     python3 "${CLAUDE_PLUGIN_ROOT}/scripts/blueprint.py" check <feature>
@@ -98,7 +117,7 @@ run this on its own, and fix what it reports before asking the user to accept:
 ## 6. Get the trade-offs accepted
 
 In chat, list each decision in one line: what was chosen, what the user gives up, when it breaks,
-and whether it is lasting. Add the risks. Link the spec. Ask whether anything is unclear or wrong, then ask them
+and whether it is lasting. Add the risks. Link both files. Ask whether anything is unclear or wrong, then ask them
 to type exactly:
 
 > I accept the trade-offs in <feature>
@@ -113,29 +132,44 @@ research items still need an answer.
 
 ## 7. Build
 
-Work through the tasks in order, in small steps that each leave the project working. Tick each
-task in the spec and say in a sentence or two what you did and why, so the user can follow.
+First write `specs/<feature>/tasks.md`, using
+[templates/tasks.md](${CLAUDE_PLUGIN_ROOT}/skills/blueprint/templates/tasks.md). Code stays locked until it has tasks and each one
+lists the files it may change. Order them so each small step leaves the project working, include
+the tests in the step they belong to, and show the user the list in a few lines.
 
-Edit only below the progress marker. If you learn that a decision, criterion or anything else
-above it is wrong, stop. Explain what you learned, update the spec, and ask the user to accept
-again. The lock closes by itself when that part changes.
+Then work through them in order. Tick each task as soon as it is done, because after a break or
+a compaction the first unticked task is where you will be told to continue. Say in a sentence
+or two what you did and why, so the user can follow.
+
+If a hook says a file is not listed for the current task, stop and decide. If the task needs it,
+add it to that task's Files line and tell the user why. If not, undo the edit. Never list files
+"just in case".
+
+If you learn that something in `requirements.md` or `tests.md` is wrong, stop. Explain what you
+learned, update the file, and ask the user to accept again. The lock closes by itself when
+either file changes.
 
 ## 8. Verify and hand over
 
-Check every acceptance criterion by running it. Record what you ran and what happened under
-Verification as `- [x] AC1: <evidence>`. Leave failures unticked and fix them. If only the user
-can check something, tell them how and wait for their result.
+Reread `tests.md`, then compare it with the tests you wrote. Each planned check and edge case
+must really be tested, with the expected result unchanged. A test that was loosened, skipped or
+rewritten to match the code is a failure, even if it passes.
+
+Run every check and record what happened in `tasks.md` under Results as `- [x] AC1: <evidence>`.
+Leave failures unticked and fix them. If only the user can check something, tell them how and
+wait for their result.
 
 Then write a decision record for each lasting decision, so the reason outlives this spec:
 
 - Use the project's ADR folder, numbering and format if it has them. Otherwise use `docs/adr/`,
   names like `0001-short-title.md`, and [templates/adr.md](${CLAUDE_PLUGIN_ROOT}/skills/blueprint/templates/adr.md).
-- Write it for someone who never saw this conversation, and link the spec.
+- Write it for someone who never saw this conversation, and link `specs/<feature>/requirements.md`.
 - If it replaces an older record, change only the old one's status, to "Superseded by" and the
   new record. Never rewrite its reasoning.
-- List it in the spec under Decision records as `- D1: docs/adr/0001-short-title.md`.
+- List it in `tasks.md` under Decision records as `- D1: docs/adr/0001-short-title.md`.
 
-If no decision is lasting, write "None" there. Fill in the Owner notes, set the Status line to Done, then run:
+If no decision is lasting, write "None" there. Fill in the Owner notes, set the Status line in
+`tasks.md` to Done, then run:
 
     python3 "${CLAUDE_PLUGIN_ROOT}/scripts/blueprint.py" finish
 

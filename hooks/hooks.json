@@ -1,5 +1,5 @@
 {
-  "description": "Keeps code locked until the user accepts the spec's trade-offs",
+  "description": "Keeps code locked until the trade-offs are accepted, and the build on plan after that",
   "hooks": {
     "PreToolUse": [
       {
@@ -19,6 +19,29 @@
           {
             "type": "command",
             "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/blueprint.py\" prompt",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write|MultiEdit|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/blueprint.py\" scope",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/blueprint.py\" remind",
             "timeout": 10
           }
         ]
