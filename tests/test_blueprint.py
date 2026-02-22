@@ -27,6 +27,7 @@ A button.
 - **You give up:** Very large exports
 - **Breaks when:** Over 100k rows
 - **Rejected:** Server job, too slow to build
+- **Lasting:** No, only this button uses it
 ## Acceptance criteria
 - AC1: Clicking export downloads a CSV
 - AC2: An empty table shows a message
@@ -102,6 +103,7 @@ class LockTest(unittest.TestCase):
         cases = {
             "open question": SPEC.replace("None\n", "- [ ] R1: What is the limit?\n"),
             "You give up": SPEC.replace("- **You give up:** Very large exports\n", ""),
+            "Yes or No": SPEC.replace("**Lasting:** No,", "**Lasting:** Maybe,"),
             "placeholders": SPEC.replace("A button.", "<fill: how>"),
             "'Risks'": SPEC.replace("- Memory use\n", ""),
             "acceptance criteria": SPEC.replace("- AC1:", "- ").replace("- AC2:", "- "),
@@ -112,10 +114,26 @@ class LockTest(unittest.TestCase):
             self.assertIn(expected, self.say("I accept the trade-offs in export"))
             self.assertTrue(self.blocked("Bash", command="npm test"), expected)
 
+    def test_a_field_may_hold_a_nested_list(self):
+        rejected = "- **Rejected:** Server job, too slow to build\n"
+        nested = SPEC.replace(rejected, "- **Rejected:**\n  - Server job: too slow to build\n")
+        self.assertEqual(blueprint.spec_problems(nested), [])
+        empty = SPEC.replace(rejected, "- **Rejected:**\n")
+        self.assertEqual(blueprint.spec_problems(empty), ["D1 does not say 'Rejected'"])
+
+    def test_only_the_plugins_own_check_runs_while_locked(self):
+        self.run_script("arm")
+        self.assertFalse(self.blocked("Bash", command=f'python3 "{SCRIPT}" check export'))
+        for command in (f'python3 "{SCRIPT}" finish export', "python3 blueprint.py check export",
+                        f'python3 "{SCRIPT}" check export; rm a',
+                        f'python3 "{SCRIPT}" check export > a.py'):
+            self.assertTrue(self.blocked("Bash", command=command), command)
+
     def test_untouched_template_is_refused(self):
         template = (REPO / "skills/blueprint/templates/spec.md").read_text()
         problems = blueprint.spec_problems(template)
-        self.assertEqual(problems, ["template placeholders (<fill: ...>) are still there"])
+        self.assertEqual(problems, ["template placeholders (<fill: ...>) are still there",
+                                    "D1: 'Lasting' must start with Yes or No"])
 
     def test_changing_the_accepted_part_locks_again(self):
         self.run_script("arm")
@@ -148,6 +166,32 @@ class LockTest(unittest.TestCase):
                              .replace("- [ ] AC2:", "- [x] AC2: saw it"))
         self.assertEqual(self.run_script("finish").returncode, 0)
         self.assertFalse((self.root / ".blueprint/state.json").exists())
+
+    def test_finish_needs_a_record_for_each_lasting_decision(self):
+        def write(listed):
+            self.spec.write_text(
+                SPEC.replace("**Lasting:** No,", "**Lasting:** Yes,")
+                .replace("- [ ] AC1:", "- [x] AC1: ran it")
+                .replace("- [ ] AC2:", "- [x] AC2: saw it")
+                + f"## Decision records\n{listed}\n## Owner notes\n")
+
+        self.run_script("arm")
+        write("None")
+        self.accept()
+        self.assertIn("no record is listed", self.run_script("finish").stderr)
+        write("- D1: ../outside.md")
+        self.assertIn("does not exist", self.run_script("finish").stderr)
+        write("- D1: docs/adr/0001-browser-export.md")
+        self.assertIn("does not exist", self.run_script("finish").stderr)
+        record = self.root / "docs/adr/0001-browser-export.md"
+        record.parent.mkdir(parents=True)
+        record.write_text((REPO / "skills/blueprint/templates/adr.md").read_text())
+        errors = self.run_script("finish").stderr
+        self.assertIn("placeholders", errors)
+        self.assertIn("does not link", errors)
+        write("- D1: docs/adr/0001-browser-export.md (replaces nothing)")
+        record.write_text("# 1. Export in the browser\nSpec: specs/export.md\n")
+        self.assertEqual(self.run_script("finish").returncode, 0)
 
     def test_user_can_cancel_and_arm_keeps_progress(self):
         self.run_script("arm")

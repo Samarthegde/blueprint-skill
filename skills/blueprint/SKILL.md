@@ -7,7 +7,7 @@ description: >-
   integration, or to make a change that involves a real design choice. Not for typo fixes,
   small bug fixes, questions about code, or running commands.
 argument-hint: "[what you want to build]"
-allowed-tools: Bash(python3 *blueprint.py*)
+allowed-tools: Bash(python3 *blueprint.py*), Read(/${CLAUDE_PLUGIN_ROOT}/**)
 ---
 
 # Blueprint
@@ -32,7 +32,14 @@ never write the acceptance sentence as if the user had said it.
 ## 1. Look before asking
 
 Read the code this feature touches, and how similar things are already done. Never ask what the
-repo can answer. Then tell the user in a few sentences what you found and what you think they
+repo can answer.
+
+Look for decision records (ADRs), usually in `docs/adr/`, `docs/decisions/` or `adr/`, and read
+the ones that touch this feature. Treat accepted ones as settled: follow them and do not ask
+about them again. If the request conflicts with one, tell the user which one, why it was decided,
+and what has changed since. Replacing it is then a decision for this spec.
+
+Then tell the user in a few sentences what you found and what you think they
 want, so they can correct you early.
 
 Match the effort to the size. A small feature may need one round of questions and one decision.
@@ -41,7 +48,7 @@ and make a spec for that one only.
 
 ## 2. Ask
 
-Read [references/questions.md](references/questions.md) and choose only the questions whose
+Read [references/questions.md](${CLAUDE_PLUGIN_ROOT}/skills/blueprint/references/questions.md) and choose only the questions whose
 answers would change what gets built.
 
 - Start with why: who has the problem, and what happens today without this.
@@ -58,7 +65,7 @@ Remembering it from training is not enough for things that change or carry risk:
 limits, library behaviour, security, legal rules, or what real users need.
 
 Check the repo first. If that does not settle it, give the user a research guide, following
-[references/research-guide.md](references/research-guide.md), and add the item to Open
+[references/research-guide.md](${CLAUDE_PLUGIN_ROOT}/skills/blueprint/references/research-guide.md), and add the item to Open
 questions in the spec as `- [ ] R1: ...`. An unchecked item keeps the code locked.
 
 When the user returns, check that what they found answers the question, explain what it means
@@ -73,18 +80,25 @@ approaches. For each: how it works, what you gain, what you give up, and when it
 Include the simplest thing that could work. Recommend one and say what would change your mind.
 The user chooses. If they choose against your advice, say what it costs once, then respect it.
 
+Mark each decision as lasting or not. It is lasting if it is hard to undo, affects code beyond
+this feature, or would make a new developer ask why the project works this way. Most features
+have none or one.
+
 ## 5. Write the spec
 
-Copy the structure of [templates/spec.md](templates/spec.md) into `specs/<feature>.md`, with a
+Copy the structure of [templates/spec.md](${CLAUDE_PLUGIN_ROOT}/skills/blueprint/templates/spec.md) into `specs/<feature>.md`, with a
 lowercase hyphenated name. Keep it short enough that the user will really read it. Every
 acceptance criterion must be something you can run or observe.
 
-Reread it as if you had never seen this conversation, and fix whatever would be unclear.
+Reread it as if you had never seen this conversation, and fix whatever would be unclear. Then
+run this on its own, and fix what it reports before asking the user to accept:
+
+    python3 "${CLAUDE_PLUGIN_ROOT}/scripts/blueprint.py" check <feature>
 
 ## 6. Get the trade-offs accepted
 
-In chat, list each decision in one line: what was chosen, what the user gives up, and when it
-breaks. Add the risks. Link the spec. Ask whether anything is unclear or wrong, then ask them
+In chat, list each decision in one line: what was chosen, what the user gives up, when it breaks,
+and whether it is lasting. Add the risks. Link the spec. Ask whether anything is unclear or wrong, then ask them
 to type exactly:
 
 > I accept the trade-offs in <feature>
@@ -112,7 +126,16 @@ Check every acceptance criterion by running it. Record what you ran and what hap
 Verification as `- [x] AC1: <evidence>`. Leave failures unticked and fix them. If only the user
 can check something, tell them how and wait for their result.
 
-Fill in the Owner notes, set the Status line to Done, then run:
+Then write a decision record for each lasting decision, so the reason outlives this spec:
+
+- Use the project's ADR folder, numbering and format if it has them. Otherwise use `docs/adr/`,
+  names like `0001-short-title.md`, and [templates/adr.md](${CLAUDE_PLUGIN_ROOT}/skills/blueprint/templates/adr.md).
+- Write it for someone who never saw this conversation, and link the spec.
+- If it replaces an older record, change only the old one's status, to "Superseded by" and the
+  new record. Never rewrite its reasoning.
+- List it in the spec under Decision records as `- D1: docs/adr/0001-short-title.md`.
+
+If no decision is lasting, write "None" there. Fill in the Owner notes, set the Status line to Done, then run:
 
     python3 "${CLAUDE_PLUGIN_ROOT}/scripts/blueprint.py" finish
 

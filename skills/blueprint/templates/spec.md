@@ -25,6 +25,7 @@
 - **You give up:** <fill: the cost of this choice>
 - **Breaks when:** <fill: the condition under which this stops being the right choice>
 - **Rejected:** <fill: each other approach, and why not>
+- **Lasting:** <fill: Yes or No, then the reason. Yes means it gets a decision record.>
 
 ## Acceptance criteria
 
@@ -51,6 +52,10 @@ Status: Draft
 ## Verification
 
 - [ ] AC1: 
+
+## Decision records
+
+None yet. One line per lasting decision, such as "- D1: docs/adr/0001-short-title.md".
 
 ## Owner notes
 

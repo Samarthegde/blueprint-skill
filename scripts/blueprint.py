@@ -3,6 +3,7 @@
 
   arm      run when the skill loads; locks the project, or reports current progress
   gate     PreToolUse hook; blocks edits and non-read-only commands while locked
+  check    run by Claude before asking for acceptance; reports what the spec still lacks
   prompt   UserPromptSubmit hook; the only place acceptance or cancellation happens
   finish   run by Claude after verification; closes the blueprint
 
@@ -19,7 +20,7 @@ from pathlib import Path
 MARKER = "<!-- blueprint:progress -->"
 SECTIONS = ["Why", "Goals", "Non-goals", "How it works", "Decisions",
             "Acceptance criteria", "Risks", "Open questions"]
-DECISION_FIELDS = ["Chosen", "Why", "You give up", "Breaks when", "Rejected"]
+DECISION_FIELDS = ["Chosen", "Why", "You give up", "Breaks when", "Rejected", "Lasting"]
 
 ACCEPT = re.compile(r"\s*i accept the trade-?\s?offs (?:in|for) ([a-z0-9][a-z0-9-]*)[.!]?\s*", re.I)
 CANCEL = re.compile(r"\s*cancel (?:the )?blueprint[.!]?\s*", re.I)
@@ -84,6 +85,41 @@ def criteria(contract):
     return re.findall(r"^- (AC\d+):", section(contract, "Acceptance criteria") or "", re.M)
 
 
+def decisions(contract):
+    """Each decision as (label, text), such as ("D1", "D1: ...")."""
+    blocks = re.split(r"^### (?=D\d+)", section(contract, "Decisions") or "", flags=re.M)[1:]
+    return [(re.match(r"D\d+", block).group(), block) for block in blocks]
+
+
+def lasting(block):
+    """True or False from the decision's Lasting line, or None if it says neither."""
+    match = re.search(r"^- \*\*Lasting:\*\*[ \t]*(yes|no)\b", block, re.M | re.I)
+    return match.group(1).lower() == "yes" if match else None
+
+
+def record_problems(root, feature, contract, progress):
+    """Lasting decisions that do not have a finished decision record (ADR)."""
+    problems = []
+    for label, block in decisions(contract):
+        if not lasting(block):
+            continue
+        match = re.search(rf"^- {label}:[ \t]*(\S+\.md)\b",
+                          section(progress, "Decision records") or "", re.M)
+        if not match:
+            problems.append(f"{label} is lasting but no record is listed under Decision records")
+            continue
+        path = (root / match.group(1)).resolve()
+        if not path.is_relative_to(root) or not path.is_file():
+            problems.append(f"{label}: {match.group(1)} does not exist in this project")
+            continue
+        record = path.read_text(encoding="utf-8")
+        if "<fill:" in record:
+            problems.append(f"{label}: {match.group(1)} still has template placeholders")
+        if f"specs/{feature}.md" not in record:
+            problems.append(f"{label}: {match.group(1)} does not link to specs/{feature}.md")
+    return problems
+
+
 def spec_problems(text):
     """Reasons this spec is not ready to be accepted."""
     contract, _ = split_spec(text)
@@ -96,14 +132,14 @@ def spec_problems(text):
     if "<fill:" in contract:
         problems.append("template placeholders (<fill: ...>) are still there")
 
-    decisions = re.split(r"^### (?=D\d+)", section(contract, "Decisions") or "", flags=re.M)[1:]
-    if not decisions:
+    if not decisions(contract):
         problems.append("no decisions are recorded (### D1: ...)")
-    for block in decisions:
-        label = re.match(r"D\d+", block).group()
+    for label, block in decisions(contract):
         for field in DECISION_FIELDS:
-            if not re.search(rf"^- \*\*{field}:\*\*[ \t]*\S", block, re.M):
+            if not re.search(rf"^- \*\*{field}:\*\*(?:[ \t]*|[ \t]*\n+[ \t]+)\S", block, re.M):
                 problems.append(f"{label} does not say '{field}'")
+            elif field == "Lasting" and lasting(block) is None:
+                problems.append(f"{label}: 'Lasting' must start with Yes or No")
 
     if not criteria(contract):
         problems.append("no acceptance criteria are recorded (- AC1: ...)")
@@ -205,6 +241,16 @@ def is_read_only(command):
     return True
 
 
+def is_spec_check(command):
+    """This script's own `check` is the one program allowed to run while locked."""
+    parts = split_command(command) or []
+    if len(parts) != 1 or len(parts[0]) != 4:
+        return False
+    program, script, action, _ = parts[0]
+    return (program == "python3" and action == "check"
+            and os.path.realpath(script) == os.path.realpath(__file__))
+
+
 # --- commands ----------------------------------------------------------------
 
 def deny(reason):
@@ -242,8 +288,10 @@ def gate(event, root):
     if is_file_tool:
         if target.parent == root / "specs" and target.suffix == ".md":
             return
-    elif tool in ("Bash", "Monitor") and is_read_only(args.get("command", "")):
-        return
+    elif tool in ("Bash", "Monitor"):
+        command = args.get("command", "")
+        if is_read_only(command) or is_spec_check(command):
+            return
 
     why = "the user has not accepted the trade-offs yet"
     if state.get("status") == "accepted":
@@ -302,6 +350,16 @@ def arm(root):
               "draft and continue from where it stopped.")
 
 
+def check(root, feature):
+    try:
+        problems = spec_problems(spec_path(root, feature).read_text(encoding="utf-8"))
+    except OSError:
+        sys.exit(f"specs/{feature}.md does not exist.")
+    if problems:
+        sys.exit("Not ready to be accepted:\n" + "\n".join(f"- {p}" for p in problems))
+    print("Ready. The user can now be asked to accept it.")
+
+
 def finish(root):
     state = load_state(root)
     if state is None:
@@ -314,6 +372,9 @@ def finish(root):
                if not re.search(rf"^- \[x\] {ac}:[ \t]*\S", progress, re.M | re.I)]
     if missing:
         sys.exit("Cannot finish: no passing evidence recorded for " + ", ".join(missing))
+    problems = record_problems(root, state["feature"], contract, progress)
+    if problems:
+        sys.exit("Cannot finish:\n" + "\n".join(f"- {p}" for p in problems))
     state_path(root).unlink()
     print(f"Finished {state['feature']}. Every acceptance criterion has recorded evidence.")
 
@@ -324,6 +385,8 @@ def main():
         event = json.load(sys.stdin)
         root = find_root(os.environ.get("CLAUDE_PROJECT_DIR") or event.get("cwd") or ".")
         (gate if command == "gate" else prompt)(event, root)
+    elif command == "check" and len(sys.argv) == 3:
+        check(find_root(os.environ.get("CLAUDE_PROJECT_DIR") or "."), sys.argv[2])
     elif command in ("arm", "finish"):
         root = find_root(os.environ.get("CLAUDE_PROJECT_DIR") or ".")
         (arm if command == "arm" else finish)(root)

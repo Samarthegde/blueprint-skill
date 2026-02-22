@@ -33,6 +33,18 @@ runs (`claude -p`), add `Skill` to `--allowedTools` or start it with the command
 4. **Compare.** For each big decision: what you gain, what you give up, and when it breaks.
 5. **Accept.** Read `specs/<feature>.md`, then type `I accept the trade-offs in <feature>`.
 6. **Build and verify.** Every acceptance criterion needs recorded evidence before it is done.
+7. **Record.** Decisions that will outlive the feature are saved as decision records.
+
+## Decision records (ADRs)
+
+A spec describes one feature. An architecture decision record explains why the project is the way
+it is, and stays useful long after the feature ships. Blueprint reads existing records before
+asking questions, so settled choices are not reopened by accident. It writes a new one, after
+the feature is verified, for each decision marked lasting in the spec. Most features need none
+or one.
+
+Records go in your existing ADR folder, or `docs/adr/` if you have none. To change an old
+decision, Blueprint writes a new record and marks the old one as superseded.
 
 ## The lock
 
@@ -59,7 +71,7 @@ claude --plugin-dir .
 | Path | What it is |
 |---|---|
 | `skills/blueprint/SKILL.md` | The process Claude follows |
-| `skills/blueprint/templates/spec.md` | The spec format |
+| `skills/blueprint/templates/` | The spec and decision record formats |
 | `skills/blueprint/references/` | The question menu and the research guide format |
 | `scripts/blueprint.py` | The lock |
 | `hooks/hooks.json` | Connects the lock to Claude Code |
