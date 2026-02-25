@@ -283,6 +283,41 @@ class StayOnPlanTest(HookTest):
         self.assertIn("verification", self.hook("remind"))
 
 
+    def test_build_steps_arrive_when_needed(self):
+        def context(name, **event):
+            return json.loads(self.hook(name, **event))["hookSpecificOutput"]["additionalContext"]
+
+        self.assertNotIn("# Verify", self.run_script("arm").stdout)
+        self.assertNotIn("# Verify", context("remind", source="clear"))
+        accepted = context("prompt", prompt="I accept the trade-offs in export")
+        self.assertIn("# Verify", accepted)
+        self.assertIn("# Tasks template", accepted)
+        self.assertNotIn("# Decision record template", accepted)
+        self.assertIn(f'"{SCRIPT}" finish', accepted)
+        self.assertNotIn("${CLAUDE_PLUGIN_ROOT}", accepted)
+        self.write("tasks.md", TASKS)
+        self.assertIn("# Verify", self.run_script("arm").stdout)
+        for source, wanted in (("clear", True), ("compact", True), ("startup", True),
+                               ("resume", False)):
+            text = context("remind", source=source)
+            self.assertEqual("# Verify" in text, wanted, source)
+            self.assertIn("T1: Add the button", text)
+            self.assertNotIn("# Tasks template", text)
+
+    def test_reminder_for_a_huge_spec_stays_within_the_hook_limit(self):
+        many = "".join(f"- AC{n}: something that has to be true\n" for n in range(3, 400))
+        text = (REQUIREMENTS.replace("**Lasting:** No,", "**Lasting:** Yes,")
+                .replace("## Risks", many + "## Risks").replace("- PDF", "- PDF\n" * 900))
+        self.write("requirements.md", text)
+        extra = "".join(f"## AC{n}: x\n- **Check:** x\n- **Expect:** x\n- **Edge cases:** x\n"
+                        for n in range(3, 400))
+        self.write("tests.md", TESTS + extra)
+        self.build()
+        output = self.hook("remind", source="clear")
+        self.assertLess(len(output), 10000)
+        self.assertIn("# Verify", output)
+
+
 class FinishTest(HookTest):
     def finish_error(self):
         result = self.run_script("finish")

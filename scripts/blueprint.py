@@ -25,6 +25,8 @@ from datetime import date
 from fnmatch import fnmatch
 from pathlib import Path
 
+PLUGIN = Path(__file__).resolve().parent.parent
+SKILL = PLUGIN / "skills" / "blueprint"
 ACCEPTED_FILES = ("requirements.md", "tests.md")
 SPEC_FILES = (*ACCEPTED_FILES, "tasks.md")
 SECTIONS = ["Why", "Goals", "Non-goals", "How it works", "Decisions",
@@ -339,6 +341,25 @@ def edited_file(event, root):
     return Path(os.path.realpath(root / path)) if path else None
 
 
+def build_steps(root, feature):
+    """The build half of the skill, with only the templates this feature still needs."""
+    text = (SKILL / "references/build.md").read_text(encoding="utf-8")
+    parts = [text.replace("${CLAUDE_PLUGIN_ROOT}", str(PLUGIN))]
+    if not read_spec(root, feature, "tasks.md"):
+        parts.append("# Tasks template\n\n" + (SKILL / "templates/tasks.md").read_text("utf-8"))
+    if any(lasting(block) for _, block in decisions(read_spec(root, feature, "requirements.md"))):
+        parts.append("# Decision record template\n\n"
+                     + (SKILL / "templates/adr.md").read_text("utf-8"))
+    return "\n".join(parts)
+
+
+def shorten(text, limit=2000):
+    """Hook messages have a size limit, so a very long section is cut at a line break."""
+    if len(text) <= limit:
+        return text
+    return text[:limit].rsplit("\n", 1)[0] + "\n(cut short; the rest is in requirements.md)"
+
+
 def bullets(problems):
     return "\n".join(f"- {p}" for p in problems)
 
@@ -404,11 +425,10 @@ def remind(event, root):
     state = load_state(root)
     if state is None:
         return
-    reload = ("If you no longer have the Blueprint steps, load the blueprint skill again; it "
-              "continues from here.")
     if not is_accepted(root, state):
         return tell("SessionStart", "Blueprint is running and code is LOCKED until the user accepts "
-                    f"the trade-offs. {drafts(root)} {reload}")
+                    f"the trade-offs. {drafts(root)} If you no longer have the Blueprint "
+                    "steps, load the blueprint skill again; it continues from here.")
     feature = state["feature"]
     requirements = read_spec(root, feature, "requirements.md")
     tasks = read_tasks(read_spec(root, feature, "tasks.md"))
@@ -416,17 +436,23 @@ def remind(event, root):
     now = "all tasks are done; continue with verification" if tasks else "write tasks.md"
     if task:
         now = f"{task['name']}\nFiles: {', '.join(task['files'] or ['not listed'])}"
+    # A resumed session still has the build steps in its history. The others do not.
+    steps = "" if event.get("source") == "resume" else (
+        "Follow the steps below. You do not need to load the blueprint skill.\n\n"
+        + build_steps(root, feature))
     tell("SessionStart", f"""Blueprint is building '{feature}'. The user accepted this plan, so follow it.
 
 Current task ({sum(t['done'] for t in tasks)} of {len(tasks)} done): {now}
 
 Do NOT build these (non-goals):
-{section(requirements, 'Non-goals')}
+{shorten(section(requirements, 'Non-goals'))}
 
 Acceptance criteria:
-{section(requirements, 'Acceptance criteria')}
+{shorten(section(requirements, 'Acceptance criteria'))}
 
-Read specs/{feature}/ before you continue. Changing requirements.md or tests.md locks the code. {reload}""")
+Read specs/{feature}/ before you continue. Changing requirements.md or tests.md locks the code. If the user asks for something unrelated, just do that.
+
+{steps}""")
 
 
 def prompt(event, root):
@@ -458,9 +484,9 @@ def prompt(event, root):
     save_state(root, {"status": "accepted", "feature": feature,
                       "hash": accepted_hash(root, feature), "accepted_on": date.today().isoformat()})
     tell("UserPromptSubmit",
-         f"The user accepted the trade-offs in specs/{feature}/. Go to the Build step: write "
-         "tasks.md first, which unlocks the code. Do not edit requirements.md or tests.md; "
-         "changing them locks the code again.",
+         f"The user accepted the trade-offs in specs/{feature}/. Write tasks.md first, which "
+         "unlocks the code. Do not edit requirements.md or tests.md; changing them locks the "
+         f"code again. Follow these steps now.\n\n{build_steps(root, feature)}",
          f"Blueprint: trade-offs accepted for {feature}.")
 
 
@@ -480,9 +506,9 @@ def arm(root):
         save_state(root, {"status": "locked"})
         print("Code is now LOCKED. This is a new blueprint. Start at step 1.")
     elif is_accepted(root, state):
-        print(f"specs/{state['feature']}/ is already ACCEPTED. Read it and continue at the Build "
-              "step. A different feature must wait until this one is finished, or the user types: "
-              "cancel blueprint")
+        print(f"specs/{state['feature']}/ is already ACCEPTED. Skip the planning steps, read it "
+              "and continue with the build steps below. A different feature must wait until this one is finished, or the user types: "
+              f"cancel blueprint\n\n{build_steps(root, state['feature'])}")
     else:
         print("A blueprint is already in progress and code is LOCKED. "
               f"{drafts(root)} Continue from where it stopped.")

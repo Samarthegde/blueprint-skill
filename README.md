@@ -52,6 +52,8 @@ knows how to run the project and what not to break.
 
 - **Reminder.** When a session starts, resumes or is compacted, Claude is shown the current task,
   the non-goals and the acceptance criteria again.
+- **Clear when you like.** The plan lives in files, so after you accept you can run `/clear` to
+  free up context and then say "continue the blueprint".
 - **Scope check.** If Claude edits a file the current task does not list, it is told to justify
   the file or undo the edit. This is a warning, not a block. It does not see files changed
   by shell commands.
@@ -94,9 +96,10 @@ claude --plugin-dir .
 
 | Path | What it is |
 |---|---|
-| `skills/blueprint/SKILL.md` | The process Claude follows |
+| `skills/blueprint/SKILL.md` | The planning steps Claude follows |
+| `skills/blueprint/references/build.md` | The build steps, given to Claude after you accept |
 | `skills/blueprint/templates/` | The formats for every file Blueprint writes |
-| `skills/blueprint/references/` | The question menu and the research guide format |
+| `skills/blueprint/references/` (the rest) | The question menu and the research guide format |
 | `scripts/blueprint.py` | The lock, the reminder and the scope check |
 | `hooks/hooks.json` | Connects that script to Claude Code |
 

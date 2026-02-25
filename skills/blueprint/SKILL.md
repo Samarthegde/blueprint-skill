@@ -31,9 +31,11 @@ the lock, and never write the acceptance sentence as if the user had said it.
 
 ## 1. Look before asking
 
-First read every file in `${CLAUDE_PLUGIN_ROOT}/skills/blueprint/references/` and
-`${CLAUDE_PLUGIN_ROOT}/skills/blueprint/templates/`, all in this turn. The later steps use them,
-and reading them in a later turn would interrupt the user with a permission request.
+First read these files in `${CLAUDE_PLUGIN_ROOT}/skills/blueprint/`, all in this turn, because reading
+them in a later turn would interrupt the user with a permission request:
+`references/questions.md`, `references/research-guide.md`, `templates/requirements.md` and
+`templates/tests.md`. Read `templates/agents.md` too, but only if the project has neither
+`AGENTS.md` nor `CLAUDE.md`.
 
 Read the code this feature touches, and how similar things are already done. Never ask what the
 repo can answer.
@@ -130,48 +132,7 @@ trade-offs is what unlocks the code, then take the fastest honest route: put you
 answer to every remaining question in one message so they can agree or correct it at once. Open
 research items still need an answer.
 
-## 7. Build
+## 7. Build and verify
 
-First write `specs/<feature>/tasks.md`, using
-[templates/tasks.md](${CLAUDE_PLUGIN_ROOT}/skills/blueprint/templates/tasks.md). Code stays locked until it has tasks and each one
-lists the files it may change. Order them so each small step leaves the project working, include
-the tests in the step they belong to, and show the user the list in a few lines.
-
-Then work through them in order. Tick each task as soon as it is done, because after a break or
-a compaction the first unticked task is where you will be told to continue. Say in a sentence
-or two what you did and why, so the user can follow.
-
-If a hook says a file is not listed for the current task, stop and decide. If the task needs it,
-add it to that task's Files line and tell the user why. If not, undo the edit. Never list files
-"just in case".
-
-If you learn that something in `requirements.md` or `tests.md` is wrong, stop. Explain what you
-learned, update the file, and ask the user to accept again. The lock closes by itself when
-either file changes.
-
-## 8. Verify and hand over
-
-Reread `tests.md`, then compare it with the tests you wrote. Each planned check and edge case
-must really be tested, with the expected result unchanged. A test that was loosened, skipped or
-rewritten to match the code is a failure, even if it passes.
-
-Run every check and record what happened in `tasks.md` under Results as `- [x] AC1: <evidence>`.
-Leave failures unticked and fix them. If only the user can check something, tell them how and
-wait for their result.
-
-Then write a decision record for each lasting decision, so the reason outlives this spec:
-
-- Use the project's ADR folder, numbering and format if it has them. Otherwise use `docs/adr/`,
-  names like `0001-short-title.md`, and [templates/adr.md](${CLAUDE_PLUGIN_ROOT}/skills/blueprint/templates/adr.md).
-- Write it for someone who never saw this conversation, and link `specs/<feature>/requirements.md`.
-- If it replaces an older record, change only the old one's status, to "Superseded by" and the
-  new record. Never rewrite its reasoning.
-- List it in `tasks.md` under Decision records as `- D1: docs/adr/0001-short-title.md`.
-
-If no decision is lasting, write "None" there. Fill in the Owner notes, set the Status line in
-`tasks.md` to Done, then run:
-
-    python3 "${CLAUDE_PLUGIN_ROOT}/scripts/blueprint.py" finish
-
-Finish by telling the user what was built, how to try it, and the one thing most likely to need
-their attention later.
+Once the user accepts, a hook gives you the build steps and templates. Follow them. If they did
+not appear, read `${CLAUDE_PLUGIN_ROOT}/skills/blueprint/references/build.md`.
