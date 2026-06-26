@@ -107,7 +107,8 @@ Make a folder `specs/<feature>/`, with a lowercase hyphenated name, and write tw
    you can run or observe. Name in the non-goals what an eager developer might add anyway.
 2. `tests.md`, using [templates/tests.md](${CLAUDE_PLUGIN_ROOT}/skills/blueprint/templates/tests.md): how each criterion will be
    proven, including the edge and failure cases. It comes before the code so that the tests
-   check what was agreed, not what was built.
+   check what was agreed, not what was built. Give the one test command that runs the automated
+   checks. Blueprint runs it itself before the feature can finish.
 
 Do not write `tasks.md` yet. Keep both files short enough that the user will really read them.
 
@@ -119,8 +120,9 @@ run this on its own, and fix what it reports before asking the user to accept:
 ## 6. Get the trade-offs accepted
 
 In chat, list each decision in one line: what was chosen, what the user gives up, when it breaks,
-and whether it is lasting. Add the risks. Link both files. Ask whether anything is unclear or wrong, then ask them
-to type exactly:
+and whether it is lasting. Add the risks, and the test command, which will run on their machine
+before the feature can finish. Link both files. Ask whether anything is unclear or wrong, then
+ask them to type exactly:
 
 > I accept the trade-offs in <feature>
 

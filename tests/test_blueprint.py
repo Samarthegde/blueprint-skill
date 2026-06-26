@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -38,6 +39,7 @@ A button.
 None
 """
 TESTS = """# Tests
+Test command: `true`
 ## AC1: Download
 - **Check:** click export
 - **Expect:** a CSV
@@ -71,6 +73,10 @@ class HookTest(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name).resolve()
         (self.root / ".git").mkdir()
+        # Git must not find a repository above the test folder, or use this machine's settings.
+        self.env = {**os.environ, "CLAUDE_PROJECT_DIR": str(self.root),
+                    "GIT_CEILING_DIRECTORIES": str(self.root.parent),
+                    "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
         self.spec = self.root / "specs" / "export"
         self.spec.mkdir(parents=True)
         self.write("requirements.md", REQUIREMENTS)
@@ -79,11 +85,10 @@ class HookTest(unittest.TestCase):
     def write(self, name, text):
         (self.spec / name).write_text(text)
 
-    def run_script(self, *args, event=None):
+    def run_script(self, *args, event=None, **env):
         return subprocess.run([sys.executable, str(SCRIPT), *args], text=True,
                               input=json.dumps(event) if event else "", capture_output=True,
-                              cwd=self.root,
-                              env={**os.environ, "CLAUDE_PROJECT_DIR": str(self.root)})
+                              cwd=self.root, env={**self.env, **env})
 
     def hook(self, name, **event):
         result = self.run_script(name, event={"cwd": str(self.root), **event})
@@ -229,6 +234,17 @@ class SpecTest(unittest.TestCase):
                             tests=TESTS.replace("- **Expect:** a CSV\n", ""))
         self.assert_problem("covers AC9", tests=TESTS + "## AC9: Extra\n")
 
+    def test_the_test_command(self):
+        line = "Test command: `true`\n"
+        for wrong in ("", "Test command: None\n", "Test command: pytest -q\n"):
+            self.assert_problem("must give the test command", tests=TESTS.replace(line, wrong))
+        for right, command in (
+                ("- **Test command:** `pytest -q` (from the project folder)\n", "pytest -q"),
+                ("Test command: None, because `make` is not set up yet\n", None)):
+            tests = TESTS.replace(line, right)
+            self.assertEqual(blueprint.spec_problems(REQUIREMENTS, tests), [])
+            self.assertEqual(blueprint.read_test_command(tests), (command, None))
+
     def test_a_field_may_hold_a_nested_list(self):
         rejected = "- **Rejected:** Server job, too slow to build\n"
         nested = REQUIREMENTS.replace(rejected, "- **Rejected:**\n  - Server job: slow\n")
@@ -241,7 +257,8 @@ class SpecTest(unittest.TestCase):
         self.assertEqual(problems, [
             "requirements.md still has template placeholders (<fill: ...>)",
             "tests.md still has template placeholders (<fill: ...>)",
-            "D1: 'Lasting' must start with Yes or No"])
+            "D1: 'Lasting' must start with Yes or No",
+            blueprint.read_test_command("")[1]])
 
     def test_reading_tasks(self):
         text = ("## Tasks\n- [x] T1: One\n\n  Some detail.\n  - Files: a.py (new), b.py\n\n"
@@ -357,6 +374,107 @@ class FinishTest(HookTest):
         self.assertIn("does not link", errors)
         record.write_text("# 1. Export in the browser\nSpec: specs/export/requirements.md\n")
         self.assertEqual(self.run_script("finish").returncode, 0)
+
+    def test_runs_the_accepted_test_command_last(self):
+        command = "echo checking; test -e app.py"
+        self.write("tests.md", TESTS.replace("`true`", f"`{command}`"))
+        self.run_script("arm")
+        accepted = json.loads(self.say("I accept the trade-offs in export"))
+        self.assertIn(command, accepted["systemMessage"])
+        self.write("tasks.md", DONE.replace("AC2: saw it", "AC2:"))
+        result = self.run_script("finish")
+        self.assertIn("evidence for AC2", result.stderr)
+        self.assertNotIn("checking", result.stdout)         # the tests wait for the paperwork
+        self.write("tasks.md", DONE)
+        result = self.run_script("finish")
+        self.assertIn("exit code 1:\nchecking", result.stderr)
+        self.assertTrue((self.root / ".blueprint/state.json").exists())
+        (self.root / "app.py").write_text("")
+        result = self.run_script("finish")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("The test command passed", result.stdout)
+        self.assertIn("were not checked", result.stdout)    # this folder is not a git project
+
+    def test_a_test_command_that_hangs_is_stopped(self):
+        self.write("tests.md", TESTS.replace("`true`", "`sleep 30`"))
+        self.build(DONE)
+        result = self.run_script("finish", BLUEPRINT_TEST_TIMEOUT="1")
+        self.assertIn("did not finish within 1 seconds", result.stderr)
+        self.assertTrue((self.root / ".blueprint/state.json").exists())
+
+    def test_finishes_without_tests_when_none_were_accepted(self):
+        self.write("tests.md", TESTS.replace("`true`", "None, because every check is by hand"))
+        self.build(DONE)
+        self.assertIn("no tests were run", self.run_script("finish").stdout)
+
+
+class ChangedFilesTest(HookTest):
+    """finish compares the files that changed since acceptance with the files the tasks list."""
+
+    def setUp(self):
+        super().setUp()
+        (self.root / ".git").rmdir()
+        self.git("init", "-q")
+        for name in ("old.py", "gone.py", "junk.pyc", "x.tmp"):
+            self.put(name, "before")
+        (self.root / "link").symlink_to("nowhere")
+
+    def git(self, *args):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+                       cwd=self.root, env=self.env, check=True, capture_output=True)
+
+    def put(self, name, text="after"):
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+
+    def refused_for(self):
+        """The files that finish says no task lists."""
+        result = self.run_script("finish")
+        self.assertNotEqual(result.returncode, 0)
+        names = re.search(r"not listed in any task: (.*?)\. For each", result.stderr)
+        return names.group(1).split(", ") if names else result.stderr
+
+    def test_every_changed_file_must_be_listed(self):
+        self.build(DONE)
+        for name in ("app.py", "ui/deep/a.css", "src/a.js", "specs/export/notes.md",
+                     "docs/adr/0001-x.md"):
+            self.put(name)                                  # listed, or needs no task
+        self.put("other.py")                                # new
+        self.put("old.py")                                  # changed
+        (self.root / "gone.py").unlink()                    # deleted
+        self.assertEqual(self.refused_for(), ["gone.py", "old.py", "other.py"])
+        self.git("add", "-A")
+        self.git("commit", "-qm", "work")                   # committing hides nothing
+        self.assertEqual(self.refused_for(), ["gone.py", "old.py", "other.py"])
+        self.put("old.py", "before")
+        self.put("gone.py", "before")
+        (self.root / "other.py").unlink()
+        result = self.run_script("finish")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Every changed file is listed", result.stdout)
+        self.assertFalse((self.root / ".blueprint/baseline.json").exists())
+
+    def test_generated_files_belong_in_gitignore(self):
+        self.build(DONE.replace("Files: app.py,", "Files: app.py, .gitignore,"))
+        self.put("junk.pyc")                                # rewritten
+        (self.root / "x.tmp").unlink()                      # cleaned up
+        self.put("new.log")
+        self.assertEqual(self.refused_for(), ["junk.pyc", "new.log", "x.tmp"])
+        self.put(".gitignore", "*.pyc\n*.tmp\n*.log\n")
+        result = self.run_script("finish")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_the_first_acceptance_is_the_starting_point(self):
+        self.build(DONE)
+        self.put("other.py")
+        self.write("requirements.md", REQUIREMENTS.replace("Browser", "Server"))
+        self.accept()
+        self.assertEqual(self.refused_for(), ["other.py"])
+        self.say("cancel blueprint")
+        self.build(DONE)                # a new blueprint starts from the files as they are now
+        result = self.run_script("finish")
+        self.assertEqual(result.returncode, 0, result.stderr)
 
 
 class ReadOnlyCommandTest(unittest.TestCase):

@@ -32,7 +32,8 @@ runs (`claude -p`), add `Skill` to `--allowedTools` or start it with the command
    to judge what you find, and what to bring back.
 4. **Compare.** For each big decision: what you gain, what you give up, and when it breaks.
 5. **Accept.** Read `requirements.md` and `tests.md`, then type `I accept the trade-offs in <feature>`.
-6. **Build and verify.** Every acceptance criterion needs recorded evidence before it is done.
+6. **Build and verify.** Every acceptance criterion needs recorded evidence, and the tests must
+   pass when Blueprint runs them itself.
 7. **Record.** Decisions that will outlive the feature are saved as decision records.
 
 ## The files
@@ -42,7 +43,7 @@ Each feature gets a folder, `specs/<feature>/`:
 | File | Written | Holds | After you accept |
 |---|---|---|---|
 | `requirements.md` | After the questions | Why, non-goals, decisions, acceptance criteria | Locked |
-| `tests.md` | Before you accept | How each criterion will be proven | Locked |
+| `tests.md` | Before you accept | How each criterion will be proven, and the test command | Locked |
 | `tasks.md` | After you accept, before any code | Steps, files each may change, results | Changes freely |
 
 If the project has no `AGENTS.md` or `CLAUDE.md`, Claude offers to create them, so that every agent
@@ -55,10 +56,16 @@ knows how to run the project and what not to break.
 - **Clear when you like.** The plan lives in files, so after you accept you can run `/clear` to
   free up context and then say "continue the blueprint".
 - **Scope check.** If Claude edits a file the current task does not list, it is told to justify
-  the file or undo the edit. This is a warning, not a block. It does not see files changed
-  by shell commands.
+  the file or undo the edit. This is a warning, not a block, and it does not see files
+  changed by shell commands. The changed-files check below does.
 - **Test plan.** `tests.md` is locked before the code is written. The test code itself is not
   locked, so Claude compares the two before finishing.
+- **Tests at the end.** Before a feature can finish, Blueprint runs the test command from
+  `tests.md` itself and refuses if it fails. Checks done by hand still rely on Claude's report.
+- **Changed files.** Blueprint records the project's files when you accept. At the end it
+  refuses to finish if a file changed that no task lists, however it was changed. This needs
+  a git project and follows `.gitignore`. Your own edits and pulls count too, so Claude asks
+  you about files it did not change.
 
 ## Decision records (ADRs)
 
@@ -85,6 +92,8 @@ The lock applies to the whole project folder, so other Claude sessions there are
 **What it does not do.** It keeps an assistant from drifting into code early. It is not a
 security sandbox. Tools from MCP servers that write files are not blocked, and once code is
 unlocked, normal Claude Code permissions apply. If `python3` is missing, the lock cannot run.
+The test command in `tests.md` runs on your machine when the feature finishes, so read it
+before you accept.
 
 ## Develop
 
@@ -100,7 +109,7 @@ claude --plugin-dir .
 | `skills/blueprint/references/build.md` | The build steps, given to Claude after you accept |
 | `skills/blueprint/templates/` | The formats for every file Blueprint writes |
 | `skills/blueprint/references/` (the rest) | The question menu and the research guide format |
-| `scripts/blueprint.py` | The lock, the reminder and the scope check |
+| `scripts/blueprint.py` | The lock, the reminder, the scope check and the checks at the end |
 | `hooks/hooks.json` | Connects that script to Claude Code |
 
 ## License

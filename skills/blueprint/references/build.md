@@ -3,7 +3,9 @@
 If `specs/<feature>/tasks.md` does not exist, write it first, using
 the tasks template. Code stays locked until it has tasks and each one
 lists the files it may change. Order them so each small step leaves the project working, include
-the tests in the step they belong to, and show the user the list in a few lines.
+the tests in the step they belong to, and show the user the list in a few lines. If running the
+code or its tests leaves generated files that git does not ignore, such as caches, add them to
+`.gitignore` as part of the first task.
 
 If planning took a long conversation or there are more than about 4 tasks, stop once here. Tell the
 user the whole plan is saved in files, so they can type `/clear` and then "continue the
@@ -15,7 +17,8 @@ or two what you did and why, so the user can follow.
 
 If a hook says a file is not listed for the current task, stop and decide. If the task needs it,
 add it to that task's Files line and tell the user why. If not, undo the edit. Never list files
-"just in case".
+"just in case". Files changed through shell commands count too, because `finish` checks every
+changed file against the tasks.
 
 If you learn that something in `requirements.md` or `tests.md` is wrong, stop. Explain what you
 learned, update the file, and ask the user to accept again. The lock closes by itself when
@@ -44,6 +47,10 @@ If no decision is lasting, write "None" there. Fill in the Owner notes, set the 
 `tasks.md` to Done, then run:
 
     python3 "${CLAUDE_PLUGIN_ROOT}/scripts/blueprint.py" finish
+
+It runs the test command from `tests.md` itself, and refuses if that fails or if a file changed
+that no task lists. Fix what it reports and run it again. Give the call a longer timeout if the
+tests take more than a minute.
 
 Finish by telling the user what was built, how to try it, and the one thing most likely to need
 their attention later.

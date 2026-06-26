@@ -3,7 +3,8 @@
 
   arm      run when the skill loads; locks the project, or reports current progress
   check    run by Claude before asking for acceptance; reports what the spec still lacks
-  finish   run by Claude after verification; closes the blueprint
+  finish   run by Claude after verification; runs the accepted test command, checks that every
+           changed file is listed in a task, and closes the blueprint
 
 Hooks:
   gate     PreToolUse; blocks edits and non-read-only commands while locked
@@ -20,7 +21,10 @@ import hashlib
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
+import time
 from datetime import date
 from fnmatch import fnmatch
 from pathlib import Path
@@ -34,6 +38,7 @@ SECTIONS = ["Why", "Goals", "Non-goals", "How it works", "Decisions",
 DECISION_FIELDS = ["Chosen", "Why", "You give up", "Breaks when", "Rejected", "Lasting"]
 TEST_FIELDS = ["Check", "Expect", "Edge cases"]
 RECORD_FOLDERS = {"adr", "adrs", "decisions"}
+BIG_FILE = 8 * 1024 * 1024  # larger files are compared by size and time, not by content
 
 ACCEPT = re.compile(r"\s*i accept the trade-?\s?offs (?:in|for) ([a-z0-9][a-z0-9-]*)[.!]?\s*", re.I)
 CANCEL = re.compile(r"\s*cancel (?:the )?blueprint[.!]?\s*", re.I)
@@ -72,6 +77,15 @@ def save_state(root, state):
     path.parent.mkdir(exist_ok=True)
     (path.parent / ".gitignore").write_text("*\n", encoding="utf-8")
     path.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+
+
+def baseline_path(root):
+    return root / ".blueprint" / "baseline.json"
+
+
+def clear_state(root):
+    state_path(root).unlink()
+    baseline_path(root).unlink(missing_ok=True)
 
 
 # --- reading a spec ----------------------------------------------------------
@@ -122,6 +136,19 @@ def planned_tests(tests):
     return {re.match(r"AC\d+", block).group(): block for block in blocks}
 
 
+def read_test_command(tests):
+    """(command, problem) from the Test command line. No command means nothing is automated."""
+    match = re.search(r"^[-* \t]*Test command[ \t:*]*(.*)$", tests, re.M | re.I)
+    value = match.group(1).strip() if match else ""
+    quoted = re.match(r"`([^`]+)`", value)
+    if quoted:
+        return quoted.group(1).strip(), None
+    if re.match(r"none\b\W*\w", value, re.I):
+        return None, None
+    return None, ('tests.md must give the test command, as "Test command: `...`", '
+                  'or say "Test command: None" and the reason')
+
+
 def spec_problems(requirements, tests):
     """Reasons this spec is not ready to be accepted."""
     problems = []
@@ -162,6 +189,9 @@ def spec_problems(requirements, tests):
     for label in planned:
         if label not in wanted:
             problems.append(f"tests.md covers {label}, which is not in requirements.md")
+    problem = read_test_command(tests)[1]
+    if tests.strip() and problem:
+        problems.append(problem)
     return problems
 
 
@@ -317,6 +347,103 @@ def is_spec_check(command):
             and os.path.realpath(script) == os.path.realpath(__file__))
 
 
+# --- proof at the end: changed files and tests -------------------------------
+
+def no_task_needed(path):
+    """Spec files and decision records belong to every feature, so no task has to list them."""
+    return path.parts[0] == "specs" or path.parent.name in RECORD_FOLDERS
+
+
+def matches(path, patterns):
+    """True if one of a task's Files entries covers the path, by name, wildcard or folder."""
+    for pattern in patterns:
+        pattern = pattern.removeprefix("./")
+        if fnmatch(path.as_posix(), pattern) or path.is_relative_to(pattern.rstrip("/")):
+            return True
+    return False
+
+
+def snapshot(root, seconds):
+    """A fingerprint of every file git does not ignore. None if git cannot list them in time."""
+    deadline = time.monotonic() + seconds
+    try:
+        listing = subprocess.run(
+            ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+            cwd=root, capture_output=True, timeout=seconds)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if listing.returncode:
+        return None
+    files = {}
+    for name in filter(None, listing.stdout.decode("utf-8", "replace").split("\0")):
+        if time.monotonic() > deadline:
+            return None
+        path = root / name
+        try:
+            if path.is_symlink():
+                files[name] = "link " + os.readlink(path)
+            elif path.is_file():    # not a deleted file, a submodule or a nested repository
+                info = path.stat()
+                big = info.st_size > BIG_FILE
+                files[name] = (f"big {info.st_size} {info.st_mtime_ns}" if big
+                               else hashlib.sha256(path.read_bytes()).hexdigest())
+        except OSError:
+            pass                    # an unreadable file is left out of every snapshot
+    return files
+
+
+def record_baseline(root, feature):
+    """Remember the project's files at the first acceptance, for finish to compare against."""
+    path = baseline_path(root)
+    try:
+        if json.loads(path.read_text(encoding="utf-8"))["feature"] == feature:
+            return                  # accepted again after a change: the first record still counts
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    path.write_text(json.dumps({"feature": feature, "files": snapshot(root, 10)}),
+                    encoding="utf-8")
+
+
+def unlisted_changes(root, feature):
+    """Files that changed since acceptance and that no task lists. None if that is unknown."""
+    try:
+        baseline = json.loads(baseline_path(root).read_text(encoding="utf-8"))
+        before = baseline["files"] if baseline["feature"] == feature else None
+    except (OSError, ValueError, KeyError, TypeError):
+        before = None
+    now = snapshot(root, 60) if before is not None else None
+    if now is None:
+        return None
+    changed = {name for name in now if before.get(name) != now[name]}
+    deleted = [name for name in before if name not in now and not os.path.lexists(root / name)]
+    if deleted:     # deleting a file that git now ignores, such as a cache, is not a change
+        ignored = subprocess.run(["git", "check-ignore", "-z", "--stdin"], cwd=root,
+                                 input="\0".join(deleted).encode(), capture_output=True).stdout
+        changed.update(set(deleted) - set(ignored.decode("utf-8", "replace").split("\0")))
+    tasks = read_tasks(read_spec(root, feature, "tasks.md"))
+    listed = [pattern for task in tasks for pattern in task["files"] or []]
+    return sorted(name for name in changed
+                  if not no_task_needed(Path(name)) and not matches(Path(name), listed))
+
+
+def run_tests(root, command):
+    """Run the accepted test command in the project folder. Returns what went wrong, or None."""
+    limit = int(os.environ.get("BLUEPRINT_TEST_TIMEOUT", 540))
+    print(f"Running the accepted test command: {command}", flush=True)
+    try:
+        result = subprocess.run(command, shell=True, executable=shutil.which("bash"), cwd=root,
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, text=True, errors="replace",
+                                timeout=limit)
+    except subprocess.TimeoutExpired:
+        return (f"the test command did not finish within {limit} seconds. If it only needs "
+                "longer, run finish with BLUEPRINT_TEST_TIMEOUT set to more seconds.")
+    if result.returncode:
+        tail = "\n".join(result.stdout.splitlines()[-30:])[-3000:]
+        return f"the test command failed with exit code {result.returncode}:\n{tail}"
+    return None
+
+
 # --- hooks -------------------------------------------------------------------
 
 def deny(reason):
@@ -405,17 +532,15 @@ def scope(event, root):
     if not target.is_relative_to(root):
         return
     path = target.relative_to(root)
-    if path.parts[0] == "specs" or path.parent.name in RECORD_FOLDERS:
+    if no_task_needed(path):
         return
     tasks_file = f"specs/{state['feature']}/tasks.md"
     task = current_task(read_tasks(read_spec(root, state["feature"], "tasks.md")))
     if task is None:
         return tell("PostToolUse", f"Blueprint scope check: you edited {path}, but every task in "
                     f"{tasks_file} is done. Add a task for this change, or undo it.")
-    for pattern in task["files"] or []:
-        pattern = pattern.removeprefix("./")
-        if fnmatch(path.as_posix(), pattern) or path.is_relative_to(pattern.rstrip("/")):
-            return
+    if matches(path, task["files"] or []):
+        return
     tell("PostToolUse", f"Blueprint scope check: you edited {path}, which is not listed for the "
          f"current task ({task['name']}). Stop and decide. If the task needs it, add it to that "
          f"task's Files line in {tasks_file} and tell the user why. If not, undo the edit.")
@@ -462,7 +587,7 @@ def prompt(event, root):
         return
 
     if CANCEL.fullmatch(text):
-        state_path(root).unlink()
+        clear_state(root)
         return tell("UserPromptSubmit",
                     "The user cancelled the blueprint. Do not build the feature. Keep its spec "
                     "folder and record 'Status: Cancelled' at the top of tasks.md there.",
@@ -483,11 +608,15 @@ def prompt(event, root):
                     f"Blueprint: the spec is not ready, so code is still locked.\n{bullets(problems)}")
     save_state(root, {"status": "accepted", "feature": feature,
                       "hash": accepted_hash(root, feature), "accepted_on": date.today().isoformat()})
+    record_baseline(root, feature)
+    command = read_test_command(read_spec(root, feature, "tests.md"))[0]
     tell("UserPromptSubmit",
          f"The user accepted the trade-offs in specs/{feature}/. Write tasks.md first, which "
          "unlocks the code. Do not edit requirements.md or tests.md; changing them locks the "
          f"code again. Follow these steps now.\n\n{build_steps(root, feature)}",
-         f"Blueprint: trade-offs accepted for {feature}.")
+         f"Blueprint: trade-offs accepted for {feature}. " + (
+             f"Before it can finish, Blueprint will run: {command}" if command
+             else "No test command was accepted, so Blueprint will not run tests."))
 
 
 # --- commands run by the skill -----------------------------------------------
@@ -503,6 +632,7 @@ def drafts(root):
 def arm(root):
     state = load_state(root)
     if state is None:
+        baseline_path(root).unlink(missing_ok=True)
         save_state(root, {"status": "locked"})
         print("Code is now LOCKED. This is a new blueprint. Start at step 1.")
     elif is_accepted(root, state):
@@ -518,7 +648,10 @@ def check(root, feature):
     problems = spec_problems(*(read_spec(root, feature, name) for name in ACCEPTED_FILES))
     if problems:
         sys.exit(f"specs/{feature}/ is not ready to be accepted:\n{bullets(problems)}")
-    print("Ready. The user can now be asked to accept it.")
+    command = read_test_command(read_spec(root, feature, "tests.md"))[0]
+    print("Ready. The user can now be asked to accept it. " + (
+        f"Show them the test command too, because it will run on their machine: {command}"
+        if command else "Tell them that no test command will be run."))
 
 
 def finish(root):
@@ -531,16 +664,35 @@ def finish(root):
     requirements = read_spec(root, feature, "requirements.md")
     text = read_spec(root, feature, "tasks.md")
     results = section(text, "Results") or ""
+    command, problem = read_test_command(read_spec(root, feature, "tests.md"))
 
     problems = task_problems(text)
     problems += [f"task not done: {task['name']}" for task in read_tasks(text) if not task["done"]]
     problems += [f"no passing evidence for {label} under Results" for label in criteria(requirements)
                  if not re.search(rf"^- \[x\] {label}:[ \t]*\S", results, re.M | re.I)]
     problems += record_problems(root, feature, requirements, text)
+    problems += [problem] if problem else []
+    unlisted = unlisted_changes(root, feature)
+    if unlisted:
+        more = f" and {len(unlisted) - 20} more" if len(unlisted) > 20 else ""
+        problems.append(
+            "changed since the spec was accepted, but not listed in any task: "
+            f"{', '.join(unlisted[:20])}{more}. For each one, add it to the Files line of the "
+            "task that needed it, or undo the change. A generated file belongs in .gitignore, "
+            "which then needs listing too. If you did not change a file, ask the user; a change "
+            "from elsewhere, such as a pull, goes in a ticked task of its own.")
     if problems:
         sys.exit(f"Cannot finish:\n{bullets(problems)}")
-    state_path(root).unlink()
-    print(f"Finished {feature}. Every acceptance criterion has recorded evidence.")
+    # The slow check comes last, and only once everything else is in order.
+    failure = run_tests(root, command) if command else None
+    if failure:
+        sys.exit(f"Cannot finish: {failure}")
+    clear_state(root)
+    tested = ("The test command passed." if command
+              else "No test command was accepted, so no tests were run.")
+    files = ("Every changed file is listed in a task." if unlisted is not None
+             else "Changed files were not checked, because git could not list the project's files.")
+    print(f"Finished {feature}. Every acceptance criterion has recorded evidence. {tested} {files}")
 
 
 HOOKS = {"gate": gate, "scope": scope, "remind": remind, "prompt": prompt}
