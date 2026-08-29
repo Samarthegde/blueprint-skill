@@ -477,6 +477,100 @@ class ChangedFilesTest(HookTest):
         self.assertEqual(result.returncode, 0, result.stderr)
 
 
+class ProgressPageTest(HookTest):
+    """The progress page reads Blueprint's files and changes nothing."""
+
+    def stage(self):
+        return blueprint.progress(self.root)
+
+    def test_stages_follow_the_files(self):
+        self.assertEqual(self.stage()["stage"], "idle")
+        self.run_script("arm")
+        planning = self.stage()
+        self.assertEqual(planning["stage"], "planning")
+        self.assertEqual(planning["drafts"], [{"name": "export", "has_tests": True, "missing": []}])
+        self.accept()
+        self.assertEqual(self.stage()["stage"], "tasks")
+        self.write("tasks.md", TASKS.replace("- [ ] T1", "- [x] T1").replace("- [ ] AC1:", "- [x] AC1: ran it"))
+        building = self.stage()
+        self.assertEqual(building["stage"], "building")
+        self.assertEqual([(t["done"], t["current"]) for t in building["tasks"]],
+                         [(True, False), (False, True)])
+        self.assertEqual([(c["label"], c["proven"], c["evidence"]) for c in building["criteria"]],
+                         [("AC1", True, "ran it"), ("AC2", False, "")])
+        self.assertEqual(building["non_goals"], ["PDF"])
+        self.assertEqual(building["test_command"], "true")
+        self.assertEqual(building["specs"], [{"name": "export", "status": "Building"}])
+        self.write("tasks.md", DONE)
+        self.assertEqual(self.stage()["stage"], "verifying")
+        self.write("requirements.md", REQUIREMENTS.replace("Browser", "Server"))
+        changed = self.stage()
+        self.assertEqual((changed["stage"], changed["feature"]), ("reaccept", "export"))
+        self.assertEqual(changed["drafts"][0]["name"], "export")
+
+    def test_reading_changes_nothing(self):
+        self.build()
+        before = {p: p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
+        self.stage()
+        after = {p: p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
+        self.assertEqual(before, after)
+
+    def test_server(self):
+        import http.client
+        import threading
+        self.write("requirements.md", REQUIREMENTS.replace("- PDF", "- PDF </script><b>x</b>"))
+        self.build()
+        ready = threading.Event()
+        servers = []
+        from http.server import ThreadingHTTPServer
+
+        class Recorded(ThreadingHTTPServer):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                servers.append(self)
+                ready.set()
+
+        import http.server
+        http.server.ThreadingHTTPServer, saved = Recorded, http.server.ThreadingHTTPServer
+        self.addCleanup(setattr, http.server, "ThreadingHTTPServer", saved)
+        thread = threading.Thread(target=blueprint.serve, args=(self.root, 18790), daemon=True)
+        with open(os.devnull, "w") as quiet:
+            sys.stdout, stdout = quiet, sys.stdout
+            try:
+                thread.start()
+                self.assertTrue(ready.wait(5))
+            finally:
+                sys.stdout = stdout
+        server = servers[0]
+        self.addCleanup(server.shutdown)
+        port = server.server_port
+        self.assertEqual(server.server_address[0], "127.0.0.1")
+
+        def get(path, host=f"127.0.0.1:{port}", method="GET"):
+            connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            connection.putrequest(method, path, skip_host=True)
+            connection.putheader("Host", host)
+            connection.endheaders()
+            response = connection.getresponse()
+            return response.status, response.read().decode()
+
+        status, page = get("/")
+        self.assertEqual(status, 200)
+        self.assertNotIn("innerHTML", page)
+        self.assertNotIn("</script><b>", page)           # spec text cannot close the script tag
+        self.assertIn('"stage": "building"', page)       # the first view needs no extra request
+        status, body = get("/status", host=f"localhost:{port}")
+        self.assertEqual((status, json.loads(body)["feature"]), (200, "export"))
+        connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        connection.request("GET", "/logo.png")
+        response = connection.getresponse()
+        self.assertEqual((response.status, response.getheader("Content-Type")), (200, "image/png"))
+        self.assertEqual(response.read(), (REPO / ".claude-plugin/icon.png").read_bytes())
+        self.assertEqual(get("/status", host=f"evil.example:{port}")[0], 403)
+        self.assertEqual(get("/../../etc/passwd")[0], 404)
+        self.assertEqual(get("/status", method="POST")[0], 501)
+
+
 class ReadOnlyCommandTest(unittest.TestCase):
     def test_allowed(self):
         for command in ("ls -la", "cat a.py | head -20", "rg 'a|b>c' src", "grep -rn 'foo$' .",

@@ -5,6 +5,7 @@
   check    run by Claude before asking for acceptance; reports what the spec still lacks
   finish   run by Claude after verification; runs the accepted test command, checks that every
            changed file is listed in a task, and closes the blueprint
+  serve    run by the user; a read-only progress page at http://127.0.0.1:8790
 
 Hooks:
   gate     PreToolUse; blocks edits and non-read-only commands while locked
@@ -614,7 +615,8 @@ def prompt(event, root):
          f"The user accepted the trade-offs in specs/{feature}/. Write tasks.md first, which "
          "unlocks the code. Do not edit requirements.md or tests.md; changing them locks the "
          f"code again. Follow these steps now.\n\n{build_steps(root, feature)}",
-         f"Blueprint: trade-offs accepted for {feature}. " + (
+         f"Blueprint: trade-offs accepted for {feature}. To watch progress in your browser, run: "
+         f'python3 "{PLUGIN / "scripts" / "blueprint.py"}" serve. ' + (
              f"Before it can finish, Blueprint will run: {command}" if command
              else "No test command was accepted, so Blueprint will not run tests."))
 
@@ -695,6 +697,139 @@ def finish(root):
     print(f"Finished {feature}. Every acceptance criterion has recorded evidence. {tested} {files}")
 
 
+# --- progress page -----------------------------------------------------------
+
+STAGES = {
+    "idle": "No feature in progress",
+    "planning": "Planning",
+    "reaccept": "Needs accepting again",
+    "tasks": "Writing tasks",
+    "building": "Building",
+    "verifying": "Checking",
+}
+
+
+def bullet_items(text):
+    return [line[2:].strip() for line in (text or "").splitlines() if line.startswith("- ")]
+
+
+def spec_status(root, name):
+    """The Status line in tasks.md, or where an unaccepted spec has got to."""
+    match = re.search(r"^Status:[ \t]*(\S.*?)[ \t]*$", read_spec(root, name, "tasks.md"), re.M)
+    if match:
+        return match.group(1)
+    return "Draft" if read_spec(root, name, "requirements.md") else "Empty"
+
+
+def progress(root):
+    """Everything the progress page shows, read from Blueprint's files. It changes nothing."""
+    specs_folder = root / "specs"
+    names = sorted(p.name for p in specs_folder.iterdir() if p.is_dir()) if specs_folder.is_dir() else []
+    data = {"project": root.name, "stage": "idle", "feature": None, "drafts": [],
+            "tasks": [], "criteria": [], "non_goals": [], "test_command": None,
+            "specs": [{"name": name, "status": spec_status(root, name)} for name in names]}
+    state = load_state(root)
+    if state is None:
+        return data
+
+    if not is_accepted(root, state):
+        if state.get("status") == "accepted" and state.get("feature"):
+            data.update(stage="reaccept", feature=state["feature"])
+        else:
+            data["stage"] = "planning"
+        for name in names:
+            requirements = read_spec(root, name, "requirements.md")
+            if requirements and not read_spec(root, name, "tasks.md") or name == data["feature"]:
+                tests = read_spec(root, name, "tests.md")
+                data["drafts"].append({
+                    "name": name, "has_tests": bool(tests),
+                    "missing": spec_problems(requirements, tests)})
+        return data
+
+    feature = state["feature"]
+    requirements = read_spec(root, feature, "requirements.md")
+    tasks_text = read_spec(root, feature, "tasks.md")
+    results = section(tasks_text, "Results") or ""
+    tasks = read_tasks(tasks_text)
+    current = current_task(tasks)
+    stage = "tasks" if task_problems(tasks_text) else "building" if current else "verifying"
+    data.update(
+        stage=stage, feature=feature,
+        test_command=read_test_command(read_spec(root, feature, "tests.md"))[0],
+        non_goals=bullet_items(section(requirements, "Non-goals")),
+        tasks=[{"name": t["name"], "done": t["done"], "current": t is current,
+                "files": t["files"] or []} for t in tasks])
+    for label, text in re.findall(r"^- (AC\d+):[ \t]*(.*)$",
+                                  section(requirements, "Acceptance criteria") or "", re.M):
+        result = re.search(rf"^- \[([ xX])\] {label}:[ \t]*(.*)$", results, re.M)
+        proven = bool(result and result.group(1) != " " and result.group(2).strip())
+        data["criteria"].append({"label": label, "text": text.strip(), "proven": proven,
+                                 "evidence": result.group(2).strip() if proven else ""})
+    return data
+
+
+def serve(root, port):
+    """Serve the progress page on this computer only. It reads Blueprint's files and nothing else."""
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    template = (PLUGIN / "scripts" / "progress.html").read_text(encoding="utf-8")
+    logo = (PLUGIN / ".claude-plugin" / "icon.png").read_bytes()
+
+    def status_json():
+        try:
+            data = progress(root)
+        except Exception as error:  # a half-written file must not stop the page
+            data = {"error": f"Could not read the spec files: {error!r}"}
+        data["stages"] = STAGES
+        return json.dumps(data)
+
+    class Page(BaseHTTPRequestHandler):
+        def do_GET(self):
+            allowed = {f"127.0.0.1:{self.server.server_port}", f"localhost:{self.server.server_port}"}
+            if self.headers.get("Host") not in allowed:   # stops other websites reading it
+                return self.send_error(403)
+            if self.path == "/":
+                # "</" is escaped so spec text can never close the script tag early
+                body = template.replace("/*STATUS*/null", status_json().replace("</", "<\\/"))
+                kind = "text/html; charset=utf-8"
+            elif self.path == "/status":
+                body, kind = status_json(), "application/json"
+            elif self.path == "/logo.png":
+                body, kind = logo, "image/png"
+            else:
+                return self.send_error(404)
+            data = body if isinstance(body, bytes) else body.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", kind)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Security-Policy",
+                             "default-src 'none'; script-src 'unsafe-inline'; "
+                             "style-src 'unsafe-inline'; connect-src 'self'; img-src 'self'; "
+                             "frame-ancestors 'none'")
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *args):
+            pass
+
+    for candidate in range(port, port + 20):
+        try:
+            server = ThreadingHTTPServer(("127.0.0.1", candidate), Page)
+            break
+        except OSError:
+            continue
+    else:
+        sys.exit(f"No free port between {port} and {port + 19}. Try: serve --port <number>")
+    print(f"Blueprint progress for {root.name}: http://127.0.0.1:{server.server_port}\n"
+          "It only reads files. Press Ctrl+C to stop.", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\nStopped.")
+
+
 HOOKS = {"gate": gate, "scope": scope, "remind": remind, "prompt": prompt}
 COMMANDS = {"arm": arm, "check": check, "finish": finish}
 
@@ -705,6 +840,10 @@ def main():
     if name in HOOKS:
         event = json.load(sys.stdin)
         HOOKS[name](event, find_root(project or event.get("cwd") or "."))
+    elif name == "serve":
+        if args and (len(args) != 2 or args[0] != "--port" or not args[1].isdigit()):
+            sys.exit("Usage: blueprint.py serve [--port <number>]")
+        serve(find_root(project or "."), int(args[1]) if args else 8790)
     elif name in COMMANDS and len(args) == (name == "check"):
         COMMANDS[name](find_root(project or "."), *args)
     else:

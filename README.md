@@ -67,6 +67,20 @@ knows how to run the project and what not to break.
   a git project and follows `.gitignore`. Your own edits and pulls count too, so Claude asks
   you about files it did not change.
 
+## Watch progress in your browser
+
+Run this in your project folder, then open the address it prints:
+
+```
+python3 "<path to Blueprint>/scripts/blueprint.py" serve
+```
+
+Blueprint prints this command with the real path when you accept a spec. The page shows the stage,
+each task with a tick or a spinner, the acceptance criteria and their evidence, and what is not
+being built. It refreshes every second and needs no Anthropic key, because it only reads files.
+It follows your system's light or dark mode, and the button in the header switches between them.
+It listens on your own computer only (`127.0.0.1`). Use `--port <number>` if port 8790 is taken.
+
 ## Decision records (ADRs)
 
 A spec describes one feature. An architecture decision record explains why the project is the way
@@ -109,7 +123,8 @@ claude --plugin-dir .
 | `skills/blueprint/references/build.md` | The build steps, given to Claude after you accept |
 | `skills/blueprint/templates/` | The formats for every file Blueprint writes |
 | `skills/blueprint/references/` (the rest) | The question menu and the research guide format |
-| `scripts/blueprint.py` | The lock, the reminder, the scope check and the checks at the end |
+| `scripts/blueprint.py` | The lock, the reminder, the checks and the progress page's server |
+| `scripts/progress.html` | The progress page |
 | `hooks/hooks.json` | Connects that script to Claude Code |
 
 ## License

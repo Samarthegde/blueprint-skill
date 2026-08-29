@@ -1,0 +1,356 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Blueprint progress</title>
+<link rel="icon" type="image/png" href="/logo.png">
+<script>
+  // Apply a saved light or dark choice before the page draws, so it never flashes.
+  try { const saved = localStorage.getItem("blueprint-theme"); if (saved) document.documentElement.dataset.theme = saved; } catch (e) {}
+</script>
+<style>
+  :root {
+    /* Colours come from the logo: its blue (#1d4b8f), lighter tints of it, and white. */
+    --logo: #1d4b8f; --blue: #1d4b8f; --blue-soft: #e8eef8; --ink: #17212f; --muted: #5d6b7e;
+    --line: #dbe2ec; --card: #ffffff; --page: #f4f6fa;
+  }
+  :root[data-theme="dark"] {
+    --blue: #8db4ef; --blue-soft: #1c2a40; --ink: #e6ebf2; --muted: #9aa8bb;
+    --line: #2a3546; --card: #151c27; --page: #0e131b;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --blue: #8db4ef; --blue-soft: #1c2a40; --ink: #e6ebf2; --muted: #9aa8bb;
+      --line: #2a3546; --card: #151c27; --page: #0e131b;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--page); color: var(--ink);
+    font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  header {
+    color: #fff; background-color: var(--logo);
+    background-image:
+      linear-gradient(rgba(255,255,255,.08) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(255,255,255,.08) 1px, transparent 1px);
+    background-size: 24px 24px;
+  }
+  .bar { max-width: 880px; margin: 0 auto; padding: 14px 20px; display: flex; align-items: center; gap: 12px; }
+  .logo { width: 28px; height: 28px; border-radius: 6px; box-shadow: 0 0 0 1px rgba(255,255,255,.35); }
+  .brand { font-weight: 650; letter-spacing: .2px; }
+  .project { opacity: .8; }
+  .theme {
+    width: 32px; height: 32px; border-radius: 8px; border: 1px solid rgba(255,255,255,.35);
+    background: transparent; color: #fff; font-size: 16px; line-height: 1; cursor: pointer;
+  }
+  .theme:hover { background: rgba(255,255,255,.12); }
+  .theme:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+  .live { margin-left: auto; font-size: 13px; display: flex; align-items: center; gap: 8px; opacity: .9; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: #fff; animation: pulse 2s infinite; }
+  .live.off .dot { background: transparent; box-shadow: inset 0 0 0 1.5px #fff; animation: none; }
+  main { max-width: 880px; margin: 0 auto; padding: 24px 20px 48px; display: grid; gap: 16px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 20px; }
+  h1 { margin: 0; font-size: 22px; line-height: 1.3; word-break: break-word; }
+  h2 { margin: 0 0 12px; font-size: 13px; text-transform: uppercase; letter-spacing: .6px; color: var(--muted); }
+  .top { display: flex; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
+  .pill {
+    margin-left: auto; padding: 3px 10px; border-radius: 999px; font-size: 13px; font-weight: 600;
+    background: var(--blue-soft); color: var(--blue); white-space: nowrap;
+  }
+  .pill.warn { background: var(--blue); color: var(--card); }
+  .steps { display: flex; gap: 6px; margin: 18px 0 4px; padding: 0; list-style: none; }
+  .steps li { flex: 1; font-size: 12px; color: var(--muted); }
+  .steps li::before { content: ""; display: block; height: 4px; border-radius: 2px; background: var(--line); margin-bottom: 6px; }
+  .steps li.done::before { background: var(--blue); }
+  .steps li.now { color: var(--ink); font-weight: 600; }
+  .steps li.now::before { background: linear-gradient(90deg, var(--blue), var(--blue-soft), var(--blue)); background-size: 200% 100%; animation: flow 1.6s linear infinite; }
+  .steps li.now.warn::before { background: repeating-linear-gradient(90deg, var(--blue) 0 6px, transparent 6px 10px); animation: none; }
+  .meter { margin-top: 16px; }
+  .meter .label { display: flex; justify-content: space-between; font-size: 13px; color: var(--muted); margin-bottom: 6px; }
+  .track { height: 10px; border-radius: 999px; background: var(--blue-soft); overflow: hidden; }
+  .fill { height: 100%; width: 0; border-radius: 999px; background: var(--blue); transition: width .6s ease; }
+  ul.rows { list-style: none; margin: 0; padding: 0; }
+  ul.rows li { display: flex; gap: 12px; padding: 10px 0; border-top: 1px solid var(--line); }
+  ul.rows li:first-child { border-top: 0; padding-top: 0; }
+  .icon { flex: 0 0 20px; height: 20px; border-radius: 50%; border: 2px solid var(--line); margin-top: 1px; display: grid; place-items: center; font-size: 12px; font-weight: 700; }
+  .icon.done { border-color: var(--blue); background: var(--blue); color: var(--card); }
+  .icon.no { border-color: transparent; color: var(--muted); font-weight: 400; }
+  .icon.now { border-color: var(--blue-soft); border-top-color: var(--blue); animation: spin .9s linear infinite; }
+  .row-main { min-width: 0; flex: 1; }
+  .row-title { word-break: break-word; }
+  li.current .row-title { font-weight: 600; }
+  li.finished .row-title { color: var(--muted); }
+  .sub { font-size: 13px; color: var(--muted); margin-top: 2px; word-break: break-word; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  .chip, code { font: 12.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  .chip { padding: 2px 8px; border-radius: 6px; background: var(--blue-soft); color: var(--blue); }
+  .label-ac { font-weight: 650; color: var(--blue); margin-right: 6px; }
+  .note { padding: 12px 14px; border-radius: 10px; background: var(--blue-soft); font-size: 14px; }
+  .note.warn { box-shadow: inset 3px 0 0 var(--blue); color: var(--ink); }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  @media (max-width: 720px) { .grid2 { grid-template-columns: 1fr; } .steps li { font-size: 11px; } }
+  .empty { color: var(--muted); }
+  footer { max-width: 880px; margin: 0 auto; padding: 0 20px 32px; font-size: 13px; color: var(--muted); }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @keyframes pulse { 50% { opacity: .35; } }
+  @keyframes flow { to { background-position: -200% 0; } }
+  @media (prefers-reduced-motion: reduce) { *, *::before { animation: none !important; transition: none !important; } }
+</style>
+</head>
+<body>
+<header>
+  <div class="bar">
+    <img class="logo" src="/logo.png" alt="" width="28" height="28">
+    <span class="brand">Blueprint</span>
+    <span class="project" id="project"></span>
+    <span class="live" id="live" role="status"><span class="dot"></span><span id="live-text">Online</span></span>
+    <button class="theme" id="theme" type="button"></button>
+  </div>
+</header>
+<main id="app"></main>
+<footer>This page only reads Blueprint's files. It updates every second.</footer>
+<script>
+"use strict";
+// Spec text is shown with textContent only, so nothing in a spec file can run as code.
+let status = /*STATUS*/null;
+let shown = "";
+let shownDone = null;   // later updates grow the bar from where it was; the first shows it as is
+const STEPS = [["Plan", "planning"], ["Accept", "reaccept"], ["Tasks", "tasks"],
+               ["Build", "building"], ["Check", "verifying"]];
+
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+// Shows `backticked` parts of spec text as code, still as text only.
+function rich(tag, className, text) {
+  const node = el(tag, className);
+  String(text).split("`").forEach((part, index) => {
+    if (part) node.append(index % 2 ? el("code", "", part) : document.createTextNode(part));
+  });
+  return node;
+}
+
+function card(title) {
+  const box = el("section", "card");
+  if (title) box.append(el("h2", "", title));
+  return box;
+}
+
+function row(state, title, details) {
+  const item = el("li", state === "now" ? "current" : state === "done" ? "finished" : "");
+  const icon = el("span", "icon " + state, state === "done" ? "✓" : state === "no" ? "✕" : "");
+  icon.setAttribute("aria-label", {done: "done", now: "in progress", no: "not building"}[state] || "not started");
+  const body = el("div", "row-main");
+  body.append(rich("div", "row-title", title));
+  for (const extra of details || []) body.append(extra);
+  item.append(icon, body);
+  return item;
+}
+
+function heading(data) {
+  const box = card();
+  const top = el("div", "top");
+  top.append(el("h1", "", data.feature || (data.stage === "planning" ? "Planning a new feature" : "Nothing in progress")));
+  const tone = data.stage === "reaccept" ? " warn" : "";
+  top.append(el("span", "pill" + tone, data.stages[data.stage] || data.stage));
+  box.append(top);
+  if (data.stage === "idle") return box;
+
+  const order = STEPS.map(step => step[1]);
+  const at = order.indexOf(data.stage);
+  const steps = el("ol", "steps");
+  steps.setAttribute("aria-label", "Stages");
+  STEPS.forEach(([label], index) => {
+    let state = index < at ? "done" : index === at ? "now" : "";
+    if (index === at && data.stage === "reaccept") state += " warn";
+    steps.append(el("li", state, label));
+  });
+  box.append(steps);
+
+  if (data.tasks.length) {
+    const done = data.tasks.filter(task => task.done).length;
+    const meter = el("div", "meter");
+    const label = el("div", "label");
+    label.append(el("span", "", done + " of " + data.tasks.length + " tasks done"));
+    const proven = data.criteria.filter(c => c.proven).length;
+    label.append(el("span", "", proven + " of " + data.criteria.length + " criteria proven"));
+    const track = el("div", "track");
+    const fill = el("div", "fill");
+    track.setAttribute("role", "progressbar");
+    track.setAttribute("aria-valuemin", "0");
+    track.setAttribute("aria-valuemax", String(data.tasks.length));
+    track.setAttribute("aria-valuenow", String(done));
+    track.append(fill);
+    meter.append(label, track);
+    box.append(meter);
+    const from = shownDone === null ? done : Math.min(shownDone, data.tasks.length);
+    fill.style.width = (100 * from / data.tasks.length) + "%";
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      fill.style.width = (100 * done / data.tasks.length) + "%";
+    }));
+    shownDone = done;
+  }
+  return box;
+}
+
+function planning(data) {
+  const box = card(data.stage === "reaccept" ? "What changed" : "Spec drafts");
+  if (data.stage === "reaccept") {
+    box.append(el("p", "note warn", "requirements.md or tests.md changed after it was accepted, so code is locked again. " +
+      "Read the change, then type in Claude Code: I accept the trade-offs in " + data.feature));
+  }
+  if (!data.drafts.length) {
+    box.append(el("p", "empty", "Claude is asking questions. Nothing is written yet."));
+    return box;
+  }
+  const list = el("ul", "rows");
+  for (const draft of data.drafts) {
+    const ready = draft.missing.length === 0;
+    const sub = el("div", "sub", ready
+      ? "Ready. To unlock the code, type in Claude Code: I accept the trade-offs in " + draft.name
+      : draft.missing.length + (draft.missing.length === 1 ? " thing" : " things") + " still missing, such as: " + draft.missing[0]);
+    list.append(row(ready ? "done" : "now", draft.name, [sub]));
+  }
+  box.append(list);
+  return box;
+}
+
+function tasks(data) {
+  const box = card("Tasks");
+  if (!data.tasks.length) {
+    box.append(el("p", "empty", "Claude is writing tasks.md. Code stays locked until it is ready."));
+    return box;
+  }
+  const list = el("ul", "rows");
+  for (const task of data.tasks) {
+    const extras = [];
+    if (task.current && task.files.length) {
+      const chips = el("div", "chips");
+      for (const file of task.files) chips.append(el("span", "chip", file));
+      extras.push(chips);
+    }
+    list.append(row(task.done ? "done" : task.current ? "now" : "", task.name, extras));
+  }
+  box.append(list);
+  return box;
+}
+
+function criteria(data) {
+  const box = card("Acceptance criteria");
+  const list = el("ul", "rows");
+  for (const item of data.criteria) {
+    const title = el("div", "row-title");
+    title.append(el("span", "label-ac", item.label), ...rich("span", "", item.text).childNodes);
+    const li = row(item.proven ? "done" : "", "", [item.proven ? rich("div", "sub", item.evidence) : el("div", "sub", "No evidence yet")]);
+    li.querySelector(".row-title").replaceWith(title);
+    list.append(li);
+  }
+  if (!data.criteria.length) box.append(el("p", "empty", "None listed."));
+  box.append(list);
+  return box;
+}
+
+function extras(data) {
+  const box = card("Not building");
+  const list = el("ul", "rows");
+  for (const item of data.non_goals) list.append(row("no", item));
+  if (!data.non_goals.length) box.append(el("p", "empty", "None listed."));
+  box.append(list);
+  const check = el("p", "sub");
+  if (data.test_command) {
+    check.append(document.createTextNode("Before finishing, Blueprint runs: "), el("code", "", data.test_command));
+  } else {
+    check.textContent = "No test command was accepted, so Blueprint will not run tests.";
+  }
+  box.append(check);
+  return box;
+}
+
+function history(data) {
+  const box = card("All specs");
+  if (!data.specs.length) {
+    box.append(el("p", "empty", "No specs yet. Start one in Claude Code with /blueprint:blueprint"));
+    return box;
+  }
+  const list = el("ul", "rows");
+  for (const spec of data.specs) {
+    const done = /^done\b/i.test(spec.status);
+    list.append(row(done ? "done" : "", spec.name, [el("div", "sub", spec.status)]));
+  }
+  box.append(list);
+  return box;
+}
+
+function render(data) {
+  const text = JSON.stringify(data);
+  if (text === shown) return;
+  shown = text;
+  const app = document.getElementById("app");
+  app.replaceChildren();
+  document.getElementById("project").textContent = data.project ? "· " + data.project : "";
+  if (data.error) {
+    app.append(el("p", "note warn", data.error));
+    return;
+  }
+  document.title = (data.feature ? data.feature + " · " : "") + "Blueprint";
+  app.append(heading(data));
+  if (data.stage === "planning" || data.stage === "reaccept") app.append(planning(data));
+  if (["tasks", "building", "verifying"].includes(data.stage)) {
+    app.append(tasks(data));
+    const pair = el("div", "grid2");
+    pair.append(criteria(data), extras(data));
+    app.append(pair);
+  }
+  app.append(history(data));
+}
+
+function connected(ok) {
+  document.getElementById("live").classList.toggle("off", !ok);
+  document.getElementById("live-text").textContent = ok ? "Online" : "Not connected. Is the server still running?";
+}
+
+async function refresh() {
+  try {
+    const response = await fetch("/status", { cache: "no-store" });
+    if (!response.ok) throw new Error(response.status);
+    render(await response.json());
+    connected(true);
+  } catch (error) {
+    connected(false);
+  }
+}
+
+// The button switches between light and dark and remembers the choice in this browser.
+function isDark() {
+  const chosen = document.documentElement.dataset.theme;
+  return chosen ? chosen === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
+}
+
+function showThemeButton() {
+  const button = document.getElementById("theme");
+  const dark = isDark();
+  button.textContent = dark ? "☀" : "☾";
+  button.title = dark ? "Switch to light mode" : "Switch to dark mode";
+  button.setAttribute("aria-label", button.title);
+}
+
+document.getElementById("theme").addEventListener("click", () => {
+  const next = isDark() ? "light" : "dark";
+  document.documentElement.dataset.theme = next;
+  try { localStorage.setItem("blueprint-theme", next); } catch (e) {}
+  showThemeButton();
+});
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", showThemeButton);
+showThemeButton();
+
+if (status) render(status);
+setInterval(refresh, 1000);
+</script>
+</body>
+</html>
