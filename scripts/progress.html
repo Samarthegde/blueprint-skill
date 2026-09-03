@@ -59,6 +59,10 @@
     margin-left: auto; padding: 3px 10px; border-radius: 999px; font-size: 13px; font-weight: 600;
     background: var(--blue-soft); color: var(--blue); white-space: nowrap;
   }
+  .scope { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .scope .chip { font: 600 12.5px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  .phase { margin: 14px 0 4px; font-size: 13px; font-weight: 650; color: var(--blue); }
+  .phase:first-child { margin-top: 0; }
   .pill.warn { background: var(--blue); color: var(--card); }
   .steps { display: flex; gap: 6px; margin: 18px 0 4px; padding: 0; list-style: none; }
   .steps li { flex: 1; font-size: 12px; color: var(--muted); }
@@ -160,6 +164,11 @@ function heading(data) {
   const tone = data.stage === "reaccept" ? " warn" : "";
   top.append(el("span", "pill" + tone, data.stages[data.stage] || data.stage));
   box.append(top);
+  if (data.kind || data.delivery) {
+    const scope = el("div", "scope");
+    for (const value of [data.kind, data.delivery]) if (value) scope.append(el("span", "chip", value));
+    box.append(scope);
+  }
   if (data.stage === "idle") return box;
 
   const order = STEPS.map(step => step[1]);
@@ -177,7 +186,11 @@ function heading(data) {
     const done = data.tasks.filter(task => task.done).length;
     const meter = el("div", "meter");
     const label = el("div", "label");
-    label.append(el("span", "", done + " of " + data.tasks.length + " tasks done"));
+    const phases = [...new Set(data.tasks.map(task => task.phase).filter(Boolean))];
+    const current = data.tasks.find(task => task.current);
+    const phaseText = phases.length && current && current.phase
+      ? " · phase " + (phases.indexOf(current.phase) + 1) + " of " + phases.length : "";
+    label.append(el("span", "", done + " of " + data.tasks.length + " tasks done" + phaseText));
     const proven = data.criteria.filter(c => c.proven).length;
     label.append(el("span", "", proven + " of " + data.criteria.length + " criteria proven"));
     const track = el("div", "track");
@@ -227,8 +240,15 @@ function tasks(data) {
     box.append(el("p", "empty", "Claude is writing tasks.md. Code stays locked until it is ready."));
     return box;
   }
-  const list = el("ul", "rows");
+  let list = el("ul", "rows");
+  let phase = null;
   for (const task of data.tasks) {
+    if (task.phase && task.phase !== phase) {
+      if (list.children.length) box.append(list);
+      phase = task.phase;
+      box.append(rich("div", "phase", phase));
+      list = el("ul", "rows");
+    }
     const extras = [];
     if (task.current && task.files.length) {
       const chips = el("div", "chips");

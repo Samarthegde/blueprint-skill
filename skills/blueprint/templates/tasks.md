@@ -4,6 +4,8 @@ Status: Building
 
 ## Tasks
 
+### Phase 1: <fill: what the user can try at the end of this phase. Leave out phase headings when building in one go.>
+
 - [ ] T1: <fill: small step that leaves the project working> (AC1)
   - Files: <fill: every file this step may change, separated by commas>
 

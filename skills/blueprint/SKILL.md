@@ -62,6 +62,25 @@ and make a spec for that one only.
 
 ## 2. Ask
 
+Ask these two questions first, together in one AskUserQuestion call. Recommend an answer to each
+from what you found, and say why:
+
+1. **What kind of work is this?** Prototype, MVP, Change to an existing feature, or New feature.
+2. **Build it in phases, or in one go?** In phases means you stop after each phase so the user
+   can try it. In one go means all tasks, then verification.
+
+Then shape the rest of the process to the answers:
+
+| Kind | Questions | Spec and checks |
+|---|---|---|
+| Prototype | One short round | Checks by hand are fine; decisions are rarely lasting; say in the non-goals that it is not production-ready |
+| MVP | Focus on the smallest version real people can use | Put everything deferred in the non-goals, so nothing is lost |
+| Change to an existing feature | Start from how it works today | Show before and after in How it works; include a criterion that everything else still behaves as before |
+| New feature | The full process | As described below |
+
+Suggest phases when the work has more than about 4 tasks or parts the user will want to see
+first. Record both answers in the Scope section of `requirements.md`.
+
 Read [references/questions.md](${CLAUDE_PLUGIN_ROOT}/skills/blueprint/references/questions.md) and choose only the questions whose
 answers would change what gets built.
 

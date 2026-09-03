@@ -1,5 +1,10 @@
 # <fill: feature name>
 
+## Scope
+
+- **Kind:** <fill: Prototype, MVP, Change to an existing feature, or New feature>
+- **Delivery:** <fill: In phases, or In one go>
+
 ## Why
 
 <fill: who has the problem, what happens today, and why it is worth solving now>

@@ -34,10 +34,13 @@ PLUGIN = Path(__file__).resolve().parent.parent
 SKILL = PLUGIN / "skills" / "blueprint"
 ACCEPTED_FILES = ("requirements.md", "tests.md")
 SPEC_FILES = (*ACCEPTED_FILES, "tasks.md")
-SECTIONS = ["Why", "Goals", "Non-goals", "How it works", "Decisions",
+SECTIONS = ["Scope", "Why", "Goals", "Non-goals", "How it works", "Decisions",
             "Acceptance criteria", "Risks", "Open questions"]
 DECISION_FIELDS = ["Chosen", "Why", "You give up", "Breaks when", "Rejected", "Lasting"]
 TEST_FIELDS = ["Check", "Expect", "Edge cases"]
+KINDS = {"prototype": "Prototype", "mvp": "MVP", "change": "Change to an existing feature",
+         "new": "New feature"}
+DELIVERIES = {"in phases": "In phases", "in one go": "In one go"}
 RECORD_FOLDERS = {"adr", "adrs", "decisions"}
 BIG_FILE = 8 * 1024 * 1024  # larger files are compared by size and time, not by content
 
@@ -137,6 +140,18 @@ def planned_tests(tests):
     return {re.match(r"AC\d+", block).group(): block for block in blocks}
 
 
+def read_scope(requirements):
+    """(kind, delivery) from the Scope section, each None when missing or not one of the choices."""
+    text = section(requirements, "Scope") or ""
+
+    def choice(field, options):
+        match = re.search(rf"^- \*\*{field}:\*\*[ \t]*(.+)$", text, re.M)
+        value = match.group(1).strip().lower() if match else ""
+        return next((name for start, name in options.items() if value.startswith(start)), None)
+
+    return choice("Kind", KINDS), choice("Delivery", DELIVERIES)
+
+
 def read_test_command(tests):
     """(command, problem) from the Test command line. No command means nothing is automated."""
     match = re.search(r"^[-* \t]*Test command[ \t:*]*(.*)$", tests, re.M | re.I)
@@ -164,6 +179,11 @@ def spec_problems(requirements, tests):
     for name in SECTIONS:
         if not section(requirements, name):
             problems.append(f"section '{name}' is missing or empty")
+    kind, delivery = read_scope(requirements)
+    if section(requirements, "Scope") and not kind:
+        problems.append("Scope must say Kind: " + ", ".join(KINDS.values()))
+    if section(requirements, "Scope") and not delivery:
+        problems.append("Scope must say Delivery: In phases, or In one go")
 
     if not decisions(requirements):
         problems.append("no decisions are recorded (### D1: ...)")
@@ -197,17 +217,22 @@ def spec_problems(requirements, tests):
 
 
 def read_tasks(tasks):
-    """Each task as {"name", "done", "files"}; files is None when the task has no Files line."""
+    """Each task as {"name", "done", "files", "phase"}; files is None when the task has no Files
+    line, and phase is the "### Phase ..." heading above it, or None."""
     found = []
+    text = section(tasks, "Tasks") or ""
+    headings = [(m.start(), m.group(1).strip()) for m in re.finditer(r"^###[ \t]+(.+)$", text, re.M)]
     pattern = r"^- \[([ xX])\] (T\d+:.*)\n?((?:(?:[ \t]+.*|[ \t]*)(?:\n|\Z))*)"
-    for mark, name, details in re.findall(pattern, section(tasks, "Tasks") or "", re.M):
+    for match in re.finditer(pattern, text, re.M):
+        mark, name, details = match.groups()
+        phase = next((title for start, title in reversed(headings) if start < match.start()), None)
         line = re.search(r"^[ \t]+- (?:\*\*)?Files:(?:\*\*)?[ \t]*(\S.*)", details, re.M)
         files = None
         if line:
             files = []
             for part in filter(str.strip, line.group(1).split(",")):
                 files += re.findall(r"`([^`]+)`", part) or [part.split()[0]]
-        found.append({"name": name.strip(), "done": mark != " ", "files": files})
+        found.append({"name": name.strip(), "done": mark != " ", "files": files, "phase": phase})
     return found
 
 
@@ -562,6 +587,9 @@ def remind(event, root):
     now = "all tasks are done; continue with verification" if tasks else "write tasks.md"
     if task:
         now = f"{task['name']}\nFiles: {', '.join(task['files'] or ['not listed'])}"
+        if task["phase"]:
+            now += (f"\nPhase: {task['phase']}. When its last task is done, stop and show the user "
+                    "what works before starting the next phase.")
     # A resumed session still has the build steps in its history. The others do not.
     steps = "" if event.get("source") == "resume" else (
         "Follow the steps below. You do not need to load the blueprint skill.\n\n"
@@ -726,6 +754,7 @@ def progress(root):
     specs_folder = root / "specs"
     names = sorted(p.name for p in specs_folder.iterdir() if p.is_dir()) if specs_folder.is_dir() else []
     data = {"project": root.name, "stage": "idle", "feature": None, "drafts": [],
+            "kind": None, "delivery": None,
             "tasks": [], "criteria": [], "non_goals": [], "test_command": None,
             "specs": [{"name": name, "status": spec_status(root, name)} for name in names]}
     state = load_state(root)
@@ -757,8 +786,9 @@ def progress(root):
         stage=stage, feature=feature,
         test_command=read_test_command(read_spec(root, feature, "tests.md"))[0],
         non_goals=bullet_items(section(requirements, "Non-goals")),
+        kind=read_scope(requirements)[0], delivery=read_scope(requirements)[1],
         tasks=[{"name": t["name"], "done": t["done"], "current": t is current,
-                "files": t["files"] or []} for t in tasks])
+                "files": t["files"] or [], "phase": t["phase"]} for t in tasks])
     for label, text in re.findall(r"^- (AC\d+):[ \t]*(.*)$",
                                   section(requirements, "Acceptance criteria") or "", re.M):
         result = re.search(rf"^- \[([ xX])\] {label}:[ \t]*(.*)$", results, re.M)

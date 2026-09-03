@@ -14,6 +14,9 @@ sys.path.insert(0, str(SCRIPT.parent))
 import blueprint  # noqa: E402
 
 REQUIREMENTS = """# Export
+## Scope
+- **Kind:** MVP
+- **Delivery:** In one go
 ## Why
 People copy rows by hand.
 ## Goals
@@ -227,6 +230,16 @@ class SpecTest(unittest.TestCase):
         self.assert_problem("'Risks'", r.replace("- Memory use\n", ""))
         self.assert_problem("no acceptance criteria", r.replace("- AC", "- "))
 
+    def test_scope(self):
+        self.assertEqual(blueprint.read_scope(REQUIREMENTS), ("MVP", "In one go"))
+        phases = REQUIREMENTS.replace("MVP", "change to an existing feature (the export button)")
+        phases = phases.replace("In one go", "In phases, two of them")
+        self.assertEqual(blueprint.read_scope(phases), ("Change to an existing feature", "In phases"))
+        self.assertEqual(blueprint.spec_problems(phases, TESTS), [])
+        self.assert_problem("section 'Scope'", REQUIREMENTS.replace("- **Kind:** MVP\n- **Delivery:** In one go\n", ""))
+        self.assert_problem("Scope must say Kind", REQUIREMENTS.replace("MVP", "Something else"))
+        self.assert_problem("Scope must say Delivery", REQUIREMENTS.replace("In one go", "Soon"))
+
     def test_every_criterion_needs_a_planned_test(self):
         self.assert_problem("tests.md is missing", tests="")
         self.assert_problem("how AC2 will be proven", tests=TESTS.split("## AC2")[0])
@@ -257,6 +270,8 @@ class SpecTest(unittest.TestCase):
         self.assertEqual(problems, [
             "requirements.md still has template placeholders (<fill: ...>)",
             "tests.md still has template placeholders (<fill: ...>)",
+            "Scope must say Kind: Prototype, MVP, Change to an existing feature, New feature",
+            "Scope must say Delivery: In phases, or In one go",
             "D1: 'Lasting' must start with Yes or No",
             blueprint.read_test_command("")[1]])
 
@@ -265,6 +280,11 @@ class SpecTest(unittest.TestCase):
                 "- [ ] T2: Two\n  - Files: `c d.py`\n- [ ] T3: Three\n## Results\n")
         self.assertEqual([(t["done"], t["files"]) for t in blueprint.read_tasks(text)],
                          [(True, ["a.py", "b.py"]), (False, ["c d.py"]), (False, None)])
+        phased = ("## Tasks\n- [x] T0: Before any phase\n  - Files: x\n### Phase 1: CLI works\n"
+                  "- [x] T1: One\n  - Files: a\n- [ ] T2: Two\n  - Files: b\n\n"
+                  "### Phase 2: Docs\n\n- [ ] T3: Three\n  - Files: c\n## Results\n")
+        self.assertEqual([t["phase"] for t in blueprint.read_tasks(phased)],
+                         [None, "Phase 1: CLI works", "Phase 1: CLI works", "Phase 2: Docs"])
 
 
 class StayOnPlanTest(HookTest):
@@ -296,6 +316,11 @@ class StayOnPlanTest(HookTest):
                      "AC2: An empty table"):
             self.assertIn(part, text)
         self.assertNotIn("T1:", text)
+        self.assertNotIn("Phase:", text)
+        self.write("tasks.md", TASKS.replace("## Tasks\n", "## Tasks\n### Phase 1: Button\n")
+                   .replace("- [ ] T2", "### Phase 2: Empty tables\n- [ ] T2").replace("- [ ] T1", "- [x] T1"))
+        phased = json.loads(self.hook("remind"))["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("Phase: Phase 2: Empty tables. When its last task is done, stop", phased)
         self.write("tasks.md", DONE)
         self.assertIn("verification", self.hook("remind"))
 
@@ -500,6 +525,8 @@ class ProgressPageTest(HookTest):
                          [("AC1", True, "ran it"), ("AC2", False, "")])
         self.assertEqual(building["non_goals"], ["PDF"])
         self.assertEqual(building["test_command"], "true")
+        self.assertEqual((building["kind"], building["delivery"]), ("MVP", "In one go"))
+        self.assertEqual([t["phase"] for t in building["tasks"]], [None, None])
         self.assertEqual(building["specs"], [{"name": "export", "status": "Building"}])
         self.write("tasks.md", DONE)
         self.assertEqual(self.stage()["stage"], "verifying")

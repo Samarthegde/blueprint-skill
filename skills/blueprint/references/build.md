@@ -7,6 +7,12 @@ the tests in the step they belong to, and show the user the list in a few lines.
 code or its tests leaves generated files that git does not ignore, such as caches, add them to
 `.gitignore` as part of the first task.
 
+If the Scope says In phases, group the tasks under headings such as `### Phase 1: Search works on
+the command line`. Each phase must end with something the user can try. When the last task of a
+phase is done, run the test command, tell the user what now works and how to try it, and stop
+until they say to continue. This is also a good moment to suggest `/clear`. If the Scope says In
+one go, leave out the phase headings and carry on through all the tasks.
+
 If planning took a long conversation or there are more than about 4 tasks, stop once here. Tell the
 user the whole plan is saved in files, so they can type `/clear` and then "continue the
 blueprint" to free up context, or just say "continue". For smaller work, carry on.
