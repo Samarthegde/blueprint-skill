@@ -267,11 +267,29 @@ function criteria(data) {
   for (const item of data.criteria) {
     const title = el("div", "row-title");
     title.append(el("span", "label-ac", item.label), ...rich("span", "", item.text).childNodes);
-    const li = row(item.proven ? "done" : "", "", [item.proven ? rich("div", "sub", item.evidence) : el("div", "sub", "No evidence yet")]);
+    if (item.by_you) title.append(" ", el("span", "chip", "By you"));
+    let sub;
+    if (item.by_you && !item.confirmed) {
+      sub = el("div", "sub", "Waiting for you. After trying it, type in Claude Code: checked " + item.label);
+    } else if (item.proven) {
+      sub = rich("div", "sub", item.evidence + (item.by_you ? " · confirmed by you" : ""));
+    } else {
+      sub = el("div", "sub", "No evidence yet");
+    }
+    const li = row(item.proven && (!item.by_you || item.confirmed) ? "done" : "", "", [sub]);
     li.querySelector(".row-title").replaceWith(title);
     list.append(li);
   }
   if (!data.criteria.length) box.append(el("p", "empty", "None listed."));
+  box.append(list);
+  return box;
+}
+
+function skipped(data) {
+  const box = card("Not checked by you");
+  box.append(el("p", "sub", "You moved on without trying these, so they are not counted as passed."));
+  const list = el("ul", "rows");
+  for (const item of data.unchecked) list.append(row("no", item));
   box.append(list);
   return box;
 }
@@ -282,13 +300,24 @@ function extras(data) {
   for (const item of data.non_goals) list.append(row("no", item));
   if (!data.non_goals.length) box.append(el("p", "empty", "None listed."));
   box.append(list);
+  const commands = [data.quality_command, data.test_command].filter(Boolean);
   const check = el("p", "sub");
-  if (data.test_command) {
-    check.append(document.createTextNode("Before finishing, Blueprint runs: "), el("code", "", data.test_command));
+  if (commands.length) {
+    check.append(document.createTextNode("Before finishing, Blueprint runs: "));
+    commands.forEach((command, index) => {
+      if (index) check.append(document.createTextNode(" and "));
+      check.append(el("code", "", command));
+    });
   } else {
-    check.textContent = "No test command was accepted, so Blueprint will not run tests.";
+    check.textContent = "No commands were accepted, so Blueprint will not run any.";
   }
   box.append(check);
+  if (data.explanations_needed) {
+    box.append(el("p", "sub", data.explained >= data.explanations_needed
+      ? "You have explained the code in your own words."
+      : "Before finishing, you explain the code in your own words: " + data.explained +
+        " of " + data.explanations_needed + " done."));
+  }
   return box;
 }
 
@@ -323,6 +352,7 @@ function render(data) {
   if (data.stage === "planning" || data.stage === "reaccept") app.append(planning(data));
   if (["tasks", "building", "verifying"].includes(data.stage)) {
     app.append(tasks(data));
+    if (data.unchecked && data.unchecked.length) app.append(skipped(data));
     const pair = el("div", "grid2");
     pair.append(criteria(data), extras(data));
     app.append(pair);

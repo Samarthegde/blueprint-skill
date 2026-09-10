@@ -43,15 +43,22 @@ None
 """
 TESTS = """# Tests
 Test command: `true`
+Quality command: `true`
 ## AC1: Download
 - **Check:** click export
 - **Expect:** a CSV
+- **Who checks:** Automated
 - **Edge cases:** commas in a value are quoted
 ## AC2: Empty
 - **Check:** click export on an empty table
 - **Expect:** a message
+- **Who checks:** Automated
 - **Edge cases:** None, it is one itself
 """
+EXPLANATION = ("When you click the button, the browser builds a CSV from the rows on screen and "
+               "saves it, so nothing goes to the server")
+BY_YOU = TESTS.replace("- **Expect:** a message\n- **Who checks:** Automated",
+                      "- **Expect:** a message\n- **Who checks:** By you, in the browser")
 TASKS = """# Tasks
 Status: Building
 ## Tasks
@@ -111,8 +118,19 @@ class HookTest(unittest.TestCase):
     def say(self, text):
         return self.hook("prompt", prompt=text)
 
-    def accept(self):
+    def accept(self, explain=True):
         self.assertIn("accepted for export", self.say("I accept the trade-offs in export"))
+        if explain:     # most tests are not about explaining, so it is done for them
+            self.explain_twice()
+
+    def explain_twice(self):
+        self.say("explain: " + EXPLANATION)
+        self.say("explain: " + EXPLANATION.replace("button", "export link"))
+
+    def finish_error(self):
+        result = self.run_script("finish")
+        self.assertNotEqual(result.returncode, 0)
+        return result.stderr
 
     def build(self, tasks=TASKS):
         self.run_script("arm")
@@ -196,7 +214,9 @@ class LockTest(HookTest):
     def test_only_the_plugins_own_check_runs_while_locked(self):
         self.run_script("arm")
         self.assertFalse(self.blocked("Bash", command=f'python3 "{SCRIPT}" check export'))
-        self.assertEqual(self.run_script("check", "export").returncode, 0)
+        result = self.run_script("check", "export")
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("these commands too, because they will run on their machine: true and true", result.stdout)
         self.assertNotEqual(self.run_script("check", "missing").returncode, 0)
         for command in (f'python3 "{SCRIPT}" finish export', "python3 blueprint.py check export",
                         f'python3 "{SCRIPT}" check export; rm a',
@@ -251,12 +271,26 @@ class SpecTest(unittest.TestCase):
         line = "Test command: `true`\n"
         for wrong in ("", "Test command: None\n", "Test command: pytest -q\n"):
             self.assert_problem("must give the test command", tests=TESTS.replace(line, wrong))
-        for right, command in (
-                ("- **Test command:** `pytest -q` (from the project folder)\n", "pytest -q"),
-                ("Test command: None, because `make` is not set up yet\n", None)):
-            tests = TESTS.replace(line, right)
+        by_hand = TESTS.replace("**Who checks:** Automated", "**Who checks:** By you")
+        for right, command, tests in (
+                ("- **Test command:** `pytest -q` (from the project folder)\n", "pytest -q", TESTS),
+                ("Test command: None, because `make` is not set up yet\n", None, by_hand)):
+            tests = tests.replace(line, right)
             self.assertEqual(blueprint.spec_problems(REQUIREMENTS, tests), [])
             self.assertEqual(blueprint.read_test_command(tests), (command, None))
+
+    def test_automated_checks_need_a_test_command(self):
+        no_command = TESTS.replace("`true`", "None, because there are no tests yet")
+        self.assert_problem("AC1, AC2 are automated, so tests.md needs a test command", tests=no_command)
+        self.assert_problem("'Who checks' must be Automated or By you",
+                            tests=TESTS.replace("**Who checks:** Automated", "**Who checks:** Someone", 1))
+        self.assertEqual(blueprint.checked_by_you(BY_YOU), ["AC2"])
+
+    def test_research_answers_need_a_source(self):
+        guess = REQUIREMENTS.replace("None\n", "- [x] R1: What is the limit? 100 a day.\n")
+        self.assert_problem("answered without a source, so it may be a guess: R1", guess)
+        sourced = guess.replace("100 a day.", "100 a day. Source: the provider's dashboard")
+        self.assertEqual(blueprint.spec_problems(sourced, TESTS), [])
 
     def test_a_field_may_hold_a_nested_list(self):
         rejected = "- **Rejected:** Server job, too slow to build\n"
@@ -273,7 +307,9 @@ class SpecTest(unittest.TestCase):
             "Scope must say Kind: Prototype, MVP, Change to an existing feature, New feature",
             "Scope must say Delivery: In phases, or In one go",
             "D1: 'Lasting' must start with Yes or No",
-            blueprint.read_test_command("")[1]])
+            "the test for AC1: 'Who checks' must be Automated or By you",
+            blueprint.read_test_command("")[1],
+            blueprint.read_quality_command("")[1]])
 
     def test_reading_tasks(self):
         text = ("## Tasks\n- [x] T1: One\n\n  Some detail.\n  - Files: a.py (new), b.py\n\n"
@@ -351,7 +387,8 @@ class StayOnPlanTest(HookTest):
         text = (REQUIREMENTS.replace("**Lasting:** No,", "**Lasting:** Yes,")
                 .replace("## Risks", many + "## Risks").replace("- PDF", "- PDF\n" * 900))
         self.write("requirements.md", text)
-        extra = "".join(f"## AC{n}: x\n- **Check:** x\n- **Expect:** x\n- **Edge cases:** x\n"
+        extra = "".join(f"## AC{n}: x\n- **Check:** x\n- **Expect:** x\n- **Who checks:** Automated\n"
+                        f"- **Edge cases:** x\n"
                         for n in range(3, 400))
         self.write("tests.md", TESTS + extra)
         self.build()
@@ -361,11 +398,6 @@ class StayOnPlanTest(HookTest):
 
 
 class FinishTest(HookTest):
-    def finish_error(self):
-        result = self.run_script("finish")
-        self.assertNotEqual(result.returncode, 0)
-        return result.stderr
-
     def test_needs_acceptance_tasks_and_evidence(self):
         self.run_script("arm")
         self.assertIn("not been accepted", self.finish_error())
@@ -406,6 +438,7 @@ class FinishTest(HookTest):
         self.run_script("arm")
         accepted = json.loads(self.say("I accept the trade-offs in export"))
         self.assertIn(command, accepted["systemMessage"])
+        self.explain_twice()
         self.write("tasks.md", DONE.replace("AC2: saw it", "AC2:"))
         result = self.run_script("finish")
         self.assertIn("evidence for AC2", result.stderr)
@@ -418,7 +451,7 @@ class FinishTest(HookTest):
         result = self.run_script("finish")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("The test command passed", result.stdout)
-        self.assertIn("were not checked", result.stdout)    # this folder is not a git project
+        self.assertIn("(checked without git)", result.stdout)  # this folder is not a git project
 
     def test_a_test_command_that_hangs_is_stopped(self):
         self.write("tests.md", TESTS.replace("`true`", "`sleep 30`"))
@@ -428,9 +461,207 @@ class FinishTest(HookTest):
         self.assertTrue((self.root / ".blueprint/state.json").exists())
 
     def test_finishes_without_tests_when_none_were_accepted(self):
-        self.write("tests.md", TESTS.replace("`true`", "None, because every check is by hand"))
+        self.write("tests.md", TESTS.replace("`true`", "None, because every check is by hand")
+                   .replace("**Who checks:** Automated", "**Who checks:** By you"))
         self.build(DONE)
+        self.say("checked AC1 and AC2")
         self.assertIn("no tests were run", self.run_script("finish").stdout)
+
+    def test_checks_by_you_need_your_own_confirmation(self):
+        self.write("tests.md", BY_YOU)
+        self.run_script("arm")
+        self.assertIn("nothing to confirm", self.say("checked AC2"))
+        self.accept()
+        self.write("tasks.md", DONE)
+        self.assertIn("AC2 is checked by the user, who has not confirmed it yet", self.finish_error())
+        for not_a_confirmation in ("continue", "looks fine", "I checked it", "checked everything",
+                                   "please type: checked AC2"):
+            self.say(not_a_confirmation)
+            self.assertIn("checked AC2", self.finish_error(), not_a_confirmation)
+        reply = json.loads(self.say("checked AC1, AC2"))
+        self.assertIn("Recorded that you checked AC2", reply["systemMessage"])
+        self.assertIn("AC1 is not checked by you", reply["systemMessage"])
+        self.assertIn("All your checks are done", reply["systemMessage"])
+        self.assertEqual(self.run_script("finish").returncode, 0)
+
+    def test_accepting_again_clears_confirmations(self):
+        self.write("tests.md", BY_YOU)
+        self.build(DONE)
+        self.say("checked AC2")
+        self.write("requirements.md", REQUIREMENTS.replace("Browser", "Server"))
+        self.accept()
+        self.assertIn("has not confirmed it yet", self.finish_error())
+
+    def test_reports_checks_you_skipped(self):
+        self.build(DONE.replace("## Decision records", "## Not checked by you\n- Phase 1: the button\n## Decision records"))
+        self.assertIn("Not checked by a person: 1, listed in tasks.md", self.run_script("finish").stdout)
+
+
+class SlopScanTest(unittest.TestCase):
+    def found(self, text, name="app.py"):
+        return [(key, allowed) for key, _, _, allowed in
+                blueprint.slop_matches(text, blueprint.scannable(name))]
+
+    def test_each_kind_of_slop(self):
+        samples = {
+            "todo": "x = 1  # TODO make this real", "placeholder": "raise NotImplementedError",
+            "debug": "console.log(user)", "swallowed": "try:\n    go()\nexcept Exception:\n    pass",
+            "suppressed": "x = f()  # type: ignore", "skipped": "@pytest.mark.skip\ndef test_a(): pass",
+            "commented": "# return total * 2", "secret": 'API_KEY = "sk-live-abcdefghijklmnop1234"',
+        }
+        for key, text in samples.items():
+            self.assertIn((key, False), self.found(text), key)
+
+    def test_ordinary_code_is_not_slop(self):
+        clean = ('print("hello")\ninput.placeholder = "Search"\n<input placeholder="Name">\n'
+                 "# Explain why the cache is cleared here\n"
+                 "try:\n    go()\nexcept ValueError as error:\n    log(error)\n"
+                 'token = os.environ["TOKEN"]\n')
+        self.assertEqual([key for key, _ in self.found(clean)], [])
+
+    def test_intentional_lines_are_marked(self):
+        self.assertEqual(self.found("x()  # noqa  blueprint-allow: generated code"), [("suppressed", True)])
+        self.assertEqual(self.found("# blueprint-allow: tracked in issue 12\n# TODO handle retries"),
+                         [("todo", True)])
+        self.assertEqual(blueprint.slop_counts("# TODO a\n# TODO b  blueprint-allow: x", "code"),
+                         {"todo": 1, "allowed": 1})
+
+    def test_what_is_scanned(self):
+        self.assertEqual(blueprint.scannable("src/app.ts"), "code")
+        self.assertEqual(blueprint.scannable("config/app.yaml"), "config")
+        self.assertIsNone(blueprint.scannable(".env.local"))
+        self.assertIsNone(blueprint.scannable("README.md"))
+        self.assertEqual(self.found("# TODO in yaml\nkey: 1", "a.yaml"), [])
+        self.assertEqual(self.found('password: "hunter2hunter2hunter2"', "a.yaml"), [("secret", False)])
+
+    def test_reading_dependencies(self):
+        samples = {
+            "package.json": '{"dependencies": {"React": "1"}, "devDependencies": {"vitest": "1"}}',
+            "requirements-dev.txt": "# tools\nrequests>=2\n-r base.txt\nruff==0.5 ; python_version>'3'\n",
+            "pyproject.toml": '[project]\ndependencies = ["httpx>=0.27"]\n[tool.poetry.dependencies]\npython = "^3.11"\nrich = "*"\n',
+            "go.mod": "module x\nrequire (\n\tgithub.com/spf13/cobra v1.8.0\n)\nrequire golang.org/x/text v0.3.0\n",
+            "Cargo.toml": '[dependencies]\nserde = "1"\n',
+            "Gemfile": "gem 'rails'\n",
+            "composer.json": '{"require": {"monolog/monolog": "2"}}',
+        }
+        expected = {"package.json": ["react", "vitest"], "requirements-dev.txt": ["requests", "ruff"],
+                    "pyproject.toml": ["httpx", "rich"],
+                    "go.mod": ["github.com/spf13/cobra", "golang.org/x/text"], "Cargo.toml": ["serde"],
+                    "Gemfile": ["rails"], "composer.json": ["monolog/monolog"]}
+        for name, text in samples.items():
+            self.assertTrue(blueprint.manifest(name), name)
+            self.assertEqual(blueprint.dependency_names(name, text), expected[name], name)
+        self.assertEqual(blueprint.dependency_names("package.json", "{ half written"), [])
+
+
+class EndChecksTest(HookTest):
+    """finish refuses slop, undecided packages and code the user has not explained."""
+
+    def put(self, name, text):
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+
+    def start(self, tasks=None):
+        self.run_script("arm")
+        self.accept()
+        self.write("tasks.md", tasks or DONE.replace("Files: app.py,", "Files: app.py, old.py, test_app.py, package.json,"))
+
+    def test_slop_in_changed_code(self):
+        self.put("old.py", "# TODO this was here before\nx = 1\n")
+        self.put("test_app.py", "def test_one(): pass\ndef test_two(): pass\n")
+        self.start()
+        self.put("old.py", "# TODO this was here before\nx = 2\n")      # old TODO is not blamed
+        self.put("app.py", "def go():\n    console.log(1)\n    # TODO later\n")
+        self.put("test_app.py", "def test_one(): pass\n")
+        errors = self.finish_error()
+        self.assertIn("app.py:2: debugging left in: console.log(1)", errors)
+        self.assertIn("app.py:3: unfinished work: # TODO later", errors)
+        self.assertIn("test_app.py: tests removed (2 before, 1 now)", errors)
+        self.assertNotIn("old.py", errors)
+        self.put("app.py", "def go():\n    return 1  # noqa  blueprint-allow: the linter misreads this\n")
+        self.put("test_app.py", "def test_one(): pass\ndef test_two(): pass\n")
+        result = self.run_script("finish")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Marked intentional", result.stdout)
+        self.assertIn("app.py:2: return 1  # noqa  blueprint-allow: the linter misreads this", result.stdout)
+
+    def test_deleting_a_test_file(self):
+        self.put("test_app.py", "def test_one(): pass\n")
+        self.start()
+        (self.root / "test_app.py").unlink()
+        self.assertIn("test_app.py: tests removed (the test file was deleted)", self.finish_error())
+
+    def test_new_packages_must_be_decisions(self):
+        self.put("package.json", '{"dependencies": {"react": "18"}}')
+        self.start()
+        self.put("package.json", '{"dependencies": {"react": "18", "left-pad": "1"}}')
+        self.assertIn("left-pad (in package.json)", self.finish_error())
+        decided = REQUIREMENTS.replace("## Acceptance criteria", "### D2: Use left-pad\n- **Chosen:** left-pad\n"
+                                       "- **Why:** padding\n- **You give up:** a dependency\n- **Breaks when:** unmaintained\n"
+                                       "- **Rejected:** writing it\n- **Lasting:** No, small\n## Acceptance criteria")
+        self.write("requirements.md", decided)
+        self.accept()
+        result = self.run_script("finish")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_quality_command_runs_before_the_tests(self):
+        self.write("tests.md", TESTS.replace("Quality command: `true`", "Quality command: `echo lint failed; false`"))
+        self.start()
+        errors = self.finish_error()
+        self.assertIn("the quality command failed with exit code 1:\nlint failed", errors)
+
+    def test_the_user_must_explain_the_code(self):
+        self.run_script("arm")
+        self.assertIn("nothing to explain", self.say("explain: " + EXPLANATION))
+        self.accept(explain=False)
+        self.write("tasks.md", DONE)
+        self.assertIn("explained 0 of 2 parts", self.finish_error())
+        reply = json.loads(self.say("explain: it makes a file"))
+        self.assertIn("Too short to count", reply["systemMessage"])
+        self.assertIn("1 of 2 counted", json.loads(self.say("explain: " + EXPLANATION))["systemMessage"])
+        self.assertIn("explained 1 of 2 parts", self.finish_error())
+        self.say("Explain: " + EXPLANATION + " and empty tables show a message instead")
+        self.assertEqual(self.run_script("finish").returncode, 0)
+
+    def test_prototypes_need_no_explanation(self):
+        self.write("requirements.md", REQUIREMENTS.replace("MVP", "Prototype"))
+        self.run_script("arm")
+        self.accept(explain=False)
+        self.write("tasks.md", DONE)
+        self.assertEqual(self.run_script("finish").returncode, 0)
+
+
+class ChangedFilesWithoutGitTest(HookTest):
+    """Without git, Blueprint walks the folder and skips common generated folders."""
+
+    def put(self, name, text="after"):
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+
+    def test_files_are_checked_without_git(self):
+        self.put("old.py", "before")
+        self.put("gone.py", "before")
+        self.run_script("arm")
+        accepted = json.loads(self.say("I accept the trade-offs in export"))
+        self.assertIn("This folder has no git", accepted["systemMessage"])
+        self.explain_twice()
+        self.write("tasks.md", DONE)
+        self.put("app.py")                                  # listed in T1
+        self.put("node_modules/lib/index.js")               # generated, skipped
+        self.put("src/__pycache__/x.pyc")                   # generated, skipped
+        self.put("other.py")
+        self.put("old.py")
+        (self.root / "gone.py").unlink()
+        result = self.run_script("finish")
+        self.assertIn("not listed in any task: gone.py, old.py, other.py.", result.stderr)
+        self.put("old.py", "before")
+        self.put("gone.py", "before")
+        (self.root / "other.py").unlink()
+        result = self.run_script("finish")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("(checked without git)", result.stdout)
 
 
 class ChangedFilesTest(HookTest):
@@ -461,9 +692,12 @@ class ChangedFilesTest(HookTest):
         return names.group(1).split(", ") if names else result.stderr
 
     def test_every_changed_file_must_be_listed(self):
-        self.build(DONE)
+        self.run_script("arm")
+        self.assertIn("checked with git", json.loads(self.say("I accept the trade-offs in export"))["systemMessage"])
+        self.explain_twice()
+        self.write("tasks.md", DONE)
         for name in ("app.py", "ui/deep/a.css", "src/a.js", "specs/export/notes.md",
-                     "docs/adr/0001-x.md"):
+                     "docs/adr/0001-x.md", "docs/architecture/0002-y.md"):
             self.put(name)                                  # listed, or needs no task
         self.put("other.py")                                # new
         self.put("old.py")                                  # changed
@@ -526,6 +760,11 @@ class ProgressPageTest(HookTest):
         self.assertEqual(building["non_goals"], ["PDF"])
         self.assertEqual(building["test_command"], "true")
         self.assertEqual((building["kind"], building["delivery"]), ("MVP", "In one go"))
+        self.assertEqual([(c["by_you"], c["confirmed"]) for c in building["criteria"]],
+                         [(False, False), (False, False)])
+        self.assertEqual(building["unchecked"], [])
+        self.assertEqual((building["quality_command"], building["explained"],
+                          building["explanations_needed"]), ("true", 2, 2))
         self.assertEqual([t["phase"] for t in building["tasks"]], [None, None])
         self.assertEqual(building["specs"], [{"name": "export", "status": "Building"}])
         self.write("tasks.md", DONE)
@@ -602,7 +841,9 @@ class ReadOnlyCommandTest(unittest.TestCase):
     def test_allowed(self):
         for command in ("ls -la", "cat a.py | head -20", "rg 'a|b>c' src", "grep -rn 'foo$' .",
                         'grep "a; b" x', "find . -name '*.py' 2>/dev/null", "ls 2>&1 | wc -l",
-                        "git status && git diff HEAD~1", "cd src && ls"):
+                        "git status && git diff HEAD~1", "cd src && ls", "node --version",
+                        "python3 --version", "npm -v", "go version", "java -version", "rustc -V",
+                        "uname -a", "command -v node", "node --version && npm --version"):
             self.assertTrue(blueprint.is_read_only(command), command)
 
     def test_refused(self):
@@ -612,7 +853,10 @@ class ReadOnlyCommandTest(unittest.TestCase):
                         "find . -del\\ete", "find . {-delete,}", "find . -exec rm {} +",
                         "rg --pre ./x a", "git checkout .", "git diff --output=a.py",
                         "git -c alias.x=!rm x", "X=1 rm a", "sed -i s/a/b/ x", "tee a.py",
-                        "python3 x.py", "cat a >/dev/nullx", "echo 'unclosed"):
+                        "python3 x.py", "cat a >/dev/nullx", "echo 'unclosed", "./build.sh --version",
+                        "bin/tool --version", "sudo -v", "node --version extra", "touch version",
+                        "mkdir version", "npm version patch", "python3 -c 1", "command node x",
+                        "node -e 1"):
             self.assertFalse(blueprint.is_read_only(command), command)
 
 

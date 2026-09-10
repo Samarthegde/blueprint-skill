@@ -13,6 +13,14 @@ Status: Building
 
 - [ ] AC1:
 
+## Not checked by you
+
+None yet. One line per check you skipped, such as by saying continue without trying it.
+
+## Explained by you
+
+Before finishing, you explain the code in your own words, so you can own it. Your answers go here.
+
 ## Decision records
 
 None yet. One line per lasting decision, such as "- D1: docs/adr/0001-short-title.md".

@@ -14,6 +14,10 @@ allowed-tools: Bash(python3 *blueprint.py*), Read(/${CLAUDE_PLUGIN_ROOT}/**)
 
 The request: $ARGUMENTS
 
+If the request above is empty, your first message asks what the user wants to build, before you
+read or plan anything. Mention that typing `cancel blueprint` removes the lock if they started
+Blueprint by mistake.
+
 Lock status: !`python3 "${CLAUDE_PLUGIN_ROOT}/scripts/blueprint.py" arm`
 
 If no lock status appears above, stop and tell the user the lock did not start (Python 3 is
@@ -101,8 +105,13 @@ Check the repo first. If that does not settle it, give the user a research guide
 [references/research-guide.md](${CLAUDE_PLUGIN_ROOT}/skills/blueprint/references/research-guide.md), and add the item to Open
 questions in `requirements.md` as `- [ ] R1: ...`. An unchecked item keeps the code locked.
 
+"Continue", "ok" or "just go" is not an answer. If the user says that without bringing the fact,
+keep the item open and say plainly what is still unknown and what depends on it. They can bring
+the fact, or say they accept that specific risk.
+
 When the user returns, check that what they found answers the question, explain what it means
-for the design, and tick the item with the answer and its source. If they get stuck, make the
+for the design, and tick the item with the answer and its source, as `- [x] R1: question. Answer. Source: where
+it came from`. A ticked item without a source is refused. If they get stuck, make the
 guide smaller or suggest a quick experiment. If something truly cannot be known yet, it may
 move to Risks, but only when the user says they accept that specific risk.
 
@@ -126,7 +135,11 @@ Make a folder `specs/<feature>/`, with a lowercase hyphenated name, and write tw
    you can run or observe. Name in the non-goals what an eager developer might add anyway.
 2. `tests.md`, using [templates/tests.md](${CLAUDE_PLUGIN_ROOT}/skills/blueprint/templates/tests.md): how each criterion will be
    proven, including the edge and failure cases. It comes before the code so that the tests
-   check what was agreed, not what was built. Give the one test command that runs the automated
+   check what was agreed, not what was built. Say who checks each one: Automated whenever a test
+   can do it, or By you only when a person must look, such as at a page in a browser. Also give
+   the quality command: the linter and type checker the project already uses. If it has none,
+   suggest adding one in the first task, which is a dependency and so a decision, or write None
+   and the reason. For a prototype, None is fine. Give the one test command that runs the automated
    checks. Blueprint runs it itself before the feature can finish.
 
 Do not write `tasks.md` yet. Keep both files short enough that the user will really read them.
@@ -139,7 +152,9 @@ run this on its own, and fix what it reports before asking the user to accept:
 ## 6. Get the trade-offs accepted
 
 In chat, list each decision in one line: what was chosen, what the user gives up, when it breaks,
-and whether it is lasting. Add the risks, and the test command, which will run on their machine
+and whether it is lasting. Say which checks are by them, because they will have to do those
+themselves before the feature can finish. Unless it is a prototype, tell them that before it
+finishes they will explain the code in their own words, so they can own it. Add the risks, and the test command, which will run on their machine
 before the feature can finish. Link both files. Ask whether anything is unclear or wrong, then
 ask them to type exactly:
 

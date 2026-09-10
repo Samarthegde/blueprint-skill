@@ -63,9 +63,25 @@ knows how to run the project and what not to break.
 - **Tests at the end.** Before a feature can finish, Blueprint runs the test command from
   `tests.md` itself and refuses if it fails. Checks done by hand still rely on Claude's report.
 - **Changed files.** Blueprint records the project's files when you accept. At the end it
-  refuses to finish if a file changed that no task lists, however it was changed. This needs
-  a git project and follows `.gitignore`. Your own edits and pulls count too, so Claude asks
-  you about files it did not change.
+  refuses to finish if a file changed that no task lists, however it was changed. In a git
+  project it follows `.gitignore`; without git it skips common generated folders such as
+  `node_modules`. Your own edits and pulls count too, so Claude asks you about files it did not
+  change.
+- **No slop.** At the end, Blueprint scans every changed line for leftover TODOs and
+  placeholders, debug prints, commented-out code, silently ignored errors, switched-off warnings,
+  skipped or removed tests, and secrets. Only an increase over what was there before counts. If
+  one is truly intentional, Claude marks the line `blueprint-allow: <reason>`, and you are shown
+  every reason.
+- **Quality command.** `tests.md` names the project's linter and type checker, and Blueprint runs
+  it at the end, like the tests.
+- **New packages are decisions.** If a package file gains a dependency that no decision in
+  `requirements.md` names, Blueprint refuses to finish until you accept it as a decision.
+- **Explain it back.** Unless it is a prototype, you explain the code in your own words before it
+  finishes, by typing `explain:` and your answer. Claude checks each answer against the code.
+- **Checks by you.** Each check in `tests.md` is Automated or By you. Claude cannot mark a check
+  by you as done: only you can, by typing `checked AC11` after trying it. "Continue" never counts
+  as a check, and anything you skip is listed under Not checked by you, on the progress page
+  and in the final summary.
 
 ## Watch progress in your browser
 
@@ -94,8 +110,8 @@ decision, Blueprint writes a new record and marks the old one as superseded.
 
 ## The lock
 
-There is no skip option. While code is locked, Claude can read, run simple read-only commands,
-and write the spec files. The spec is refused if a trade-off or a planned test is missing, or a
+There is no skip option. While code is locked, Claude can read, run simple read-only commands
+and version checks such as `node --version`, and write the spec files. The spec is refused if a trade-off or a planned test is missing, or a
 question is still open. If `requirements.md` or `tests.md` changes during the build, the code
 locks again.
 
