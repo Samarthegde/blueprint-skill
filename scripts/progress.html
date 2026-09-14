@@ -312,6 +312,12 @@ function extras(data) {
     check.textContent = "No commands were accepted, so Blueprint will not run any.";
   }
   box.append(check);
+  if (data.review_needed) {
+    const verdict = data.review
+      ? (data.review_overridden ? data.review + ", overridden by you" : data.review)
+      : "not yet";
+    box.append(el("p", "sub", "Review by a reviewer who did not write the code: " + verdict + "."));
+  }
   if (data.explanations_needed) {
     box.append(el("p", "sub", data.explained >= data.explanations_needed
       ? "You have explained the code in your own words."

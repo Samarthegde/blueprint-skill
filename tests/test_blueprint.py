@@ -127,8 +127,19 @@ class HookTest(unittest.TestCase):
         self.say("explain: " + EXPLANATION)
         self.say("explain: " + EXPLANATION.replace("button", "export link"))
 
-    def finish_error(self):
-        result = self.run_script("finish")
+    def review(self, verdict="Ready", agent="blueprint:reviewer"):
+        """What Claude Code sends when the reviewer agent stops."""
+        return self.hook("reviewed", hook_event_name="SubagentStop", agent_type=agent,
+                         last_assistant_message=f"# Review: export\n## Must fix\nNone\nVerdict: {verdict}")
+
+    def finish(self, review=True):
+        """Most tests are not about the review, so a passing one is recorded just before."""
+        if review:
+            self.review()
+        return self.run_script("finish")
+
+    def finish_error(self, review=True):
+        result = self.finish(review)
         self.assertNotEqual(result.returncode, 0)
         return result.stderr
 
@@ -408,7 +419,7 @@ class FinishTest(HookTest):
         self.write("tasks.md", DONE.replace("AC2: saw it", "AC2:"))
         self.assertIn("evidence for AC2", self.finish_error())
         self.write("tasks.md", DONE)
-        self.assertEqual(self.run_script("finish").returncode, 0)
+        self.assertEqual(self.finish().returncode, 0)
         self.assertFalse((self.root / ".blueprint/state.json").exists())
 
     def test_needs_a_record_for_each_lasting_decision(self):
@@ -430,7 +441,7 @@ class FinishTest(HookTest):
         self.assertIn("placeholders", errors)
         self.assertIn("does not link", errors)
         record.write_text("# 1. Export in the browser\nSpec: specs/export/requirements.md\n")
-        self.assertEqual(self.run_script("finish").returncode, 0)
+        self.assertEqual(self.finish().returncode, 0)
 
     def test_runs_the_accepted_test_command_last(self):
         command = "echo checking; test -e app.py"
@@ -440,15 +451,15 @@ class FinishTest(HookTest):
         self.assertIn(command, accepted["systemMessage"])
         self.explain_twice()
         self.write("tasks.md", DONE.replace("AC2: saw it", "AC2:"))
-        result = self.run_script("finish")
+        result = self.finish()
         self.assertIn("evidence for AC2", result.stderr)
         self.assertNotIn("checking", result.stdout)         # the tests wait for the paperwork
         self.write("tasks.md", DONE)
-        result = self.run_script("finish")
+        result = self.finish()
         self.assertIn("exit code 1:\nchecking", result.stderr)
         self.assertTrue((self.root / ".blueprint/state.json").exists())
         (self.root / "app.py").write_text("")
-        result = self.run_script("finish")
+        result = self.finish()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("The test command passed", result.stdout)
         self.assertIn("(checked without git)", result.stdout)  # this folder is not a git project
@@ -456,6 +467,7 @@ class FinishTest(HookTest):
     def test_a_test_command_that_hangs_is_stopped(self):
         self.write("tests.md", TESTS.replace("`true`", "`sleep 30`"))
         self.build(DONE)
+        self.review()
         result = self.run_script("finish", BLUEPRINT_TEST_TIMEOUT="1")
         self.assertIn("did not finish within 1 seconds", result.stderr)
         self.assertTrue((self.root / ".blueprint/state.json").exists())
@@ -465,7 +477,7 @@ class FinishTest(HookTest):
                    .replace("**Who checks:** Automated", "**Who checks:** By you"))
         self.build(DONE)
         self.say("checked AC1 and AC2")
-        self.assertIn("no tests were run", self.run_script("finish").stdout)
+        self.assertIn("no tests were run", self.finish().stdout)
 
     def test_checks_by_you_need_your_own_confirmation(self):
         self.write("tests.md", BY_YOU)
@@ -482,7 +494,7 @@ class FinishTest(HookTest):
         self.assertIn("Recorded that you checked AC2", reply["systemMessage"])
         self.assertIn("AC1 is not checked by you", reply["systemMessage"])
         self.assertIn("All your checks are done", reply["systemMessage"])
-        self.assertEqual(self.run_script("finish").returncode, 0)
+        self.assertEqual(self.finish().returncode, 0)
 
     def test_accepting_again_clears_confirmations(self):
         self.write("tests.md", BY_YOU)
@@ -494,7 +506,7 @@ class FinishTest(HookTest):
 
     def test_reports_checks_you_skipped(self):
         self.build(DONE.replace("## Decision records", "## Not checked by you\n- Phase 1: the button\n## Decision records"))
-        self.assertIn("Not checked by a person: 1, listed in tasks.md", self.run_script("finish").stdout)
+        self.assertIn("Not checked by a person: 1, listed in tasks.md", self.finish().stdout)
 
 
 class SlopScanTest(unittest.TestCase):
@@ -581,7 +593,7 @@ class EndChecksTest(HookTest):
         self.assertNotIn("old.py", errors)
         self.put("app.py", "def go():\n    return 1  # noqa  blueprint-allow: the linter misreads this\n")
         self.put("test_app.py", "def test_one(): pass\ndef test_two(): pass\n")
-        result = self.run_script("finish")
+        result = self.finish()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("Marked intentional", result.stdout)
         self.assertIn("app.py:2: return 1  # noqa  blueprint-allow: the linter misreads this", result.stdout)
@@ -602,7 +614,7 @@ class EndChecksTest(HookTest):
                                        "- **Rejected:** writing it\n- **Lasting:** No, small\n## Acceptance criteria")
         self.write("requirements.md", decided)
         self.accept()
-        result = self.run_script("finish")
+        result = self.finish()
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_quality_command_runs_before_the_tests(self):
@@ -622,14 +634,118 @@ class EndChecksTest(HookTest):
         self.assertIn("1 of 2 counted", json.loads(self.say("explain: " + EXPLANATION))["systemMessage"])
         self.assertIn("explained 1 of 2 parts", self.finish_error())
         self.say("Explain: " + EXPLANATION + " and empty tables show a message instead")
-        self.assertEqual(self.run_script("finish").returncode, 0)
+        self.assertEqual(self.finish().returncode, 0)
 
     def test_prototypes_need_no_explanation(self):
         self.write("requirements.md", REQUIREMENTS.replace("MVP", "Prototype"))
         self.run_script("arm")
         self.accept(explain=False)
         self.write("tasks.md", DONE)
-        self.assertEqual(self.run_script("finish").returncode, 0)
+        self.assertEqual(self.finish().returncode, 0)
+
+
+class ReviewTest(HookTest):
+    """The reviewer's verdict comes from the hook, and goes stale when the code changes."""
+
+    def start(self):
+        (self.root / "app.py").write_text("x = 1\n")
+        self.run_script("arm")
+        self.accept()
+        self.write("tasks.md", DONE)
+
+    def test_the_reviewer_agent(self):
+        agent = (REPO / "agents/reviewer.md").read_text()
+        front = agent.split("---")[1]
+        self.assertIn("name: reviewer", front)
+        tools = re.search(r"tools:(.*)", front).group(1)
+        self.assertNotIn("Write", tools)
+        self.assertNotIn("Edit", tools)
+        self.assertIn("Verdict: Ready", agent)
+
+    def test_finish_needs_a_fresh_passing_review(self):
+        self.start()
+        self.assertIn("has not been reviewed", self.finish_error(review=False))
+        self.review(agent="other:agent")                      # another agent does not count
+        self.assertIn("has not been reviewed", self.finish_error(review=False))
+        self.review("Changes needed")
+        self.assertIn("verdict is Changes needed", self.finish_error(review=False))
+        self.assertIn("Verdict: Changes needed", (self.spec / "review.md").read_text())
+        self.review("Ready")
+        (self.root / "app.py").write_text("x = 2\n")         # changed after the review
+        self.assertIn("code changed after the last review", self.finish_error(review=False))
+        self.review("Ready")
+        self.write("tasks.md", DONE + "\nmore notes\n")      # spec files do not make it stale
+        result = self.finish(review=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_the_user_can_override_the_reviewer(self):
+        self.start()
+        self.assertIn("nothing to override", self.say("override review: it is fine"))
+        self.review("Changes needed")
+        reply = json.loads(self.say("override review: the reviewer wants a feature we ruled out"))
+        self.assertIn("review overridden", reply["systemMessage"])
+        result = self.finish(review=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        summary = (self.spec / "pull-request.md").read_text()
+        self.assertIn("The developer overrode the review: the reviewer wants a feature we ruled out", summary)
+
+    def test_a_new_review_clears_an_override(self):
+        self.start()
+        self.review("Changes needed")
+        self.say("override review: disagree")
+        self.review("Changes needed")
+        self.assertIn("verdict is Changes needed", self.finish_error(review=False))
+
+    def test_prototypes_are_not_reviewed(self):
+        self.write("requirements.md", REQUIREMENTS.replace("MVP", "Prototype"))
+        self.run_script("arm")
+        self.accept(explain=False)
+        self.write("tasks.md", DONE)
+        result = self.finish(review=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Not reviewed: this is a prototype.", (self.spec / "pull-request.md").read_text())
+
+
+class ListItemsTest(unittest.TestCase):
+    def test_wrapped_items_are_read_whole(self):
+        text = ("- AC1: `app.py --shout world` prints `HELLO WORLD`, and\n  `app.py` alone prints `hello`\n"
+                "- AC2: one line\n\nAfter a blank line\n- **Chosen:**\n  - nested choice\n")
+        self.assertEqual(blueprint.list_items(text)[:2],
+                         ["AC1: `app.py --shout world` prints `HELLO WORLD`, and `app.py` alone prints `hello`",
+                          "AC2: one line"])
+        self.assertEqual(blueprint.item_value(text, "AC1:"),
+                         "`app.py --shout world` prints `HELLO WORLD`, and `app.py` alone prints `hello`")
+        block = "- **Chosen:** exact match\n- **You give up:** help text. `--shoot` is\n  printed as text\n"
+        self.assertEqual(blueprint.item_value(block, "**You give up:**"), "help text. `--shoot` is printed as text")
+        self.assertEqual(blueprint.evidence("- [x] AC1: tests\n  pass\n- [ ] AC2:\n", "AC1"), (True, "tests pass"))
+        self.assertEqual(blueprint.evidence("- [x] AC1: tests\n- [ ] AC2:\n", "AC2"), (False, ""))
+
+
+class PullRequestTest(HookTest):
+    def test_summary_comes_from_the_spec_and_the_checks(self):
+        self.write("tests.md", BY_YOU)
+        (self.root / "app.py").write_text("x = 1\n")
+        self.run_script("arm")
+        self.accept()
+        self.write("tasks.md", DONE.replace("## Decision records", "## Not checked by you\n- Phase 1 by hand\n## Decision records")
+                   .replace("## Owner notes\n", "## Owner notes\n- Where to start reading: app.py\n"))
+        (self.root / "app.py").write_text("x = 2  # noqa  blueprint-allow: generated\n")
+        self.say("checked AC2")
+        result = self.finish()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Pull request summary: specs/export/pull-request.md", result.stdout)
+        summary = (self.spec / "pull-request.md").read_text()
+        for part in ("# Export", "People copy rows by hand.", "**Kind:** MVP · **Delivery:** In one go",
+                     "- `app.py`", "- **D1: Where is the file made?** Browser Gives up: Very large exports",
+                     "| AC1: Clicking export downloads a CSV | Automated | ran it |",
+                     "| AC2: An empty table shows a message | You, confirmed | saw it |",
+                     "- Quality command: `true` passed.", "- Test command: `true` passed.",
+                     "Verdict: Ready", "## Not checked by a person", "- Phase 1 by hand",
+                     "## Marked intentional", "blueprint-allow: generated",
+                     "explained the code in their own words (2 answers",
+                     "- Where to start reading: app.py", "Spec: `specs/export/`"):
+            self.assertIn(part, summary)
+        self.assertNotIn("specs/export/tasks.md`\n- `specs", summary)
 
 
 class ChangedFilesWithoutGitTest(HookTest):
@@ -654,12 +770,12 @@ class ChangedFilesWithoutGitTest(HookTest):
         self.put("other.py")
         self.put("old.py")
         (self.root / "gone.py").unlink()
-        result = self.run_script("finish")
+        result = self.finish()
         self.assertIn("not listed in any task: gone.py, old.py, other.py.", result.stderr)
         self.put("old.py", "before")
         self.put("gone.py", "before")
         (self.root / "other.py").unlink()
-        result = self.run_script("finish")
+        result = self.finish()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("(checked without git)", result.stdout)
 
@@ -686,7 +802,7 @@ class ChangedFilesTest(HookTest):
 
     def refused_for(self):
         """The files that finish says no task lists."""
-        result = self.run_script("finish")
+        result = self.finish()
         self.assertNotEqual(result.returncode, 0)
         names = re.search(r"not listed in any task: (.*?)\. For each", result.stderr)
         return names.group(1).split(", ") if names else result.stderr
@@ -709,7 +825,7 @@ class ChangedFilesTest(HookTest):
         self.put("old.py", "before")
         self.put("gone.py", "before")
         (self.root / "other.py").unlink()
-        result = self.run_script("finish")
+        result = self.finish()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("Every changed file is listed", result.stdout)
         self.assertFalse((self.root / ".blueprint/baseline.json").exists())
@@ -721,7 +837,7 @@ class ChangedFilesTest(HookTest):
         self.put("new.log")
         self.assertEqual(self.refused_for(), ["junk.pyc", "new.log", "x.tmp"])
         self.put(".gitignore", "*.pyc\n*.tmp\n*.log\n")
-        result = self.run_script("finish")
+        result = self.finish()
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_the_first_acceptance_is_the_starting_point(self):
@@ -732,7 +848,7 @@ class ChangedFilesTest(HookTest):
         self.assertEqual(self.refused_for(), ["other.py"])
         self.say("cancel blueprint")
         self.build(DONE)                # a new blueprint starts from the files as they are now
-        result = self.run_script("finish")
+        result = self.finish()
         self.assertEqual(result.returncode, 0, result.stderr)
 
 
@@ -765,6 +881,7 @@ class ProgressPageTest(HookTest):
         self.assertEqual(building["unchecked"], [])
         self.assertEqual((building["quality_command"], building["explained"],
                           building["explanations_needed"]), ("true", 2, 2))
+        self.assertEqual((building["review_needed"], building["review"]), (True, None))
         self.assertEqual([t["phase"] for t in building["tasks"]], [None, None])
         self.assertEqual(building["specs"], [{"name": "export", "status": "Building"}])
         self.write("tasks.md", DONE)

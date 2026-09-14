@@ -46,6 +46,17 @@
           }
         ]
       }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/blueprint.py\" reviewed",
+            "timeout": 30
+          }
+        ]
+      }
     ]
   }
 }

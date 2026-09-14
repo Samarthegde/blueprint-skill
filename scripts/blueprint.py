@@ -5,13 +5,15 @@
   check    run by Claude before asking for acceptance; reports what the spec still lacks
   finish   run by Claude after verification; checks that every changed file is listed in a
            task, scans the changes for slop and undecided dependencies, checks that the user has
-           explained the code, runs the quality and test commands, and closes the blueprint
+           explained the code and that a fresh review passed, runs the quality and test commands,
+           writes the pull request summary, and closes the blueprint
   serve    run by the user; a read-only progress page at http://127.0.0.1:8790
 
 Hooks:
   gate     PreToolUse; blocks edits and non-read-only commands while locked
   scope    PostToolUse; warns when an edited file is not listed in the current task
   remind   SessionStart; reloads the plan after a resume or a compaction
+  reviewed SubagentStop; records the reviewer agent's verdict and saves its report
   prompt   UserPromptSubmit; the only place acceptance or cancellation happens
 
 A spec is a folder, specs/<feature>/. requirements.md and tests.md are what the user accepts,
@@ -126,6 +128,47 @@ def section(text, name):
 def has_field(block, field):
     """The field has a value on its own line or in an indented list below it."""
     return re.search(rf"^- \*\*{field}:\*\*(?:[ \t]*|[ \t]*\n+[ \t]+)\S", block, re.M)
+
+
+def list_items(text):
+    """The items of a markdown list, each with its wrapped lines joined, without the "- "."""
+    items = []
+    for line in (text or "").splitlines():
+        if re.match(r"- ", line):
+            items.append(line[2:].strip())
+        elif items and items[-1] and line.strip() and not line.lstrip().startswith(("#", "- ")) and (
+                line[:1] in " \t" or not items[-1].endswith(":")):
+            items[-1] += " " + line.strip()
+        elif not line.strip() or line.startswith("#"):
+            items.append(None)      # a blank line or heading ends the item before it
+    return [item for item in items if item]
+
+
+def item_value(text, prefix):
+    """The rest of the list item that starts with prefix, such as "**Chosen:**" or "AC1:"."""
+    for item in list_items(text):
+        if item.startswith(prefix):
+            return item[len(prefix):].strip()
+    return None
+
+
+def criteria_texts(requirements):
+    """[(label, full text)] for each acceptance criterion."""
+    found = []
+    for item in list_items(section(requirements, "Acceptance criteria")):
+        match = re.match(r"(AC\d+):\s*(.*)", item)
+        if match:
+            found.append((match.group(1), match.group(2)))
+    return found
+
+
+def evidence(results, label):
+    """(ticked, evidence) recorded under Results for a criterion."""
+    for item in list_items(results):
+        match = re.match(rf"\[([ xX])\] {label}:\s*(.*)", item)
+        if match:
+            return match.group(1) != " ", match.group(2).strip()
+    return False, ""
 
 
 def criteria(requirements):
@@ -696,7 +739,8 @@ def review_changes(root, feature):
     """Compare the project with its record from acceptance. Returns what finish needs to know:
     how files were recorded, unlisted changed files (None if unknown), slop findings, lines
     marked intentional, and new dependencies that are not decisions."""
-    result = {"method": None, "unlisted": None, "slop": [], "allowed": [], "dependencies": []}
+    result = {"method": None, "unlisted": None, "slop": [], "allowed": [], "dependencies": [],
+              "changed": [], "new_dependencies": [], "digest": None}
     try:
         baseline = json.loads(baseline_path(root).read_text(encoding="utf-8"))
         before = baseline["files"] if baseline["feature"] == feature else None
@@ -717,6 +761,8 @@ def review_changes(root, feature):
                                  input="\0".join(deleted).encode(), capture_output=True).stdout
         deleted = set(deleted) - set(ignored.decode("utf-8", "replace").split("\0"))
     changed.update(deleted)
+    result["changed"] = sorted(changed)
+    result["digest"] = code_digest(now)
     tasks = read_tasks(read_spec(root, feature, "tasks.md"))
     listed = [pattern for task in tasks for pattern in task["files"] or []]
     result["unlisted"] = sorted(name for name in changed
@@ -751,6 +797,7 @@ def review_changes(root, feature):
         decided = (section(read_spec(root, feature, "requirements.md"), "Decisions") or "").lower()
         for name, packages in sorted(deps_now.items()):
             for package in sorted(set(packages) - set(baseline["dependencies"].get(name, []))):
+                result["new_dependencies"].append(f"{package} (in {name})")
                 if package not in decided:
                     result["dependencies"].append(f"{package} (in {name})")
     return result
@@ -763,6 +810,146 @@ def explanations_needed(requirements):
 
 def counted(explanations):
     return [item for item in explanations if len(item["text"].split()) >= EXPLAIN_WORDS]
+
+
+# --- review and pull request summary -------------------------------------------
+
+REVIEWER = "blueprint:reviewer"
+OVERRIDE = re.compile(r"\s*override review\s*:\s*(\S.*)", re.I | re.S)
+
+
+def review_needed(requirements):
+    """Prototypes are for trying an idea, so they are not reviewed."""
+    return read_scope(requirements)[0] != "Prototype"
+
+
+def code_digest(files):
+    """One fingerprint for the project's code, leaving out spec files and decision records."""
+    if files is None:
+        return None
+    code = sorted((name, value) for name, value in files.items() if not no_task_needed(Path(name)))
+    return hashlib.sha256(json.dumps(code).encode()).hexdigest()
+
+
+def current_digest(root):
+    try:
+        method = json.loads(baseline_path(root).read_text(encoding="utf-8")).get("method", "git")
+    except (OSError, ValueError, AttributeError):
+        method = record_method(root)
+    record = snapshot(root, 20, method)
+    return code_digest(record[0]) if record else None
+
+
+def reviewed(event, root):
+    """SubagentStop hook: record the reviewer's own verdict, which the main session cannot write."""
+    state = load_state(root)
+    if state is None or event.get("agent_type") != REVIEWER or not is_accepted(root, state):
+        return
+    report = str(event.get("last_assistant_message") or "").strip()
+    verdicts = re.findall(r"Verdict:\W*(Ready|Changes needed)", report, re.I)
+    verdict = verdicts[-1].capitalize() if verdicts else "Unclear"
+    state["review"] = {"verdict": verdict, "digest": current_digest(root),
+                       "on": time.strftime("%Y-%m-%d %H:%M"), "report": report[:6000]}
+    state.pop("review_override", None)
+    save_state(root, state)
+    (root / "specs" / state["feature"] / "review.md").write_text(
+        f"<!-- Written by Blueprint from the reviewer's report on {state['review']['on']}. "
+        "Editing this file changes nothing. -->\n\n" + report + "\n", encoding="utf-8")
+    print(json.dumps({"systemMessage": f"Blueprint: the reviewer's verdict is {verdict}. "
+                      f"The report is in specs/{state['feature']}/review.md."}))
+
+
+def override_review(root, state, reason):
+    """The user overrules the reviewer. The reason goes into the pull request summary."""
+    review = state.get("review") if is_accepted(root, state) else None
+    if not review or review["verdict"] == "Ready":
+        return tell("UserPromptSubmit", "The user tried to override the review, but there is no "
+                    "review asking for changes, so nothing was recorded.",
+                    "Blueprint: there is no review asking for changes, so nothing to override.")
+    state["review_override"] = {"reason": reason, "on": time.strftime("%Y-%m-%d %H:%M")}
+    save_state(root, state)
+    tell("UserPromptSubmit", f"The user overrode the reviewer's findings, giving this reason: "
+         f"\"{reason}\". It will appear in the pull request summary. Continue towards finish.",
+         "Blueprint: review overridden. Your reason will appear in the pull request summary.")
+
+
+def review_problem(root, state, requirements, digest):
+    """Why the review does not yet allow finishing, or None."""
+    if not review_needed(requirements):
+        return None
+    review = state.get("review")
+    ask = (f"Ask the {REVIEWER} agent to review this feature, giving it only the feature name "
+           f"({state['feature']}), and wait for its report.")
+    if not review:
+        return f"the feature has not been reviewed. {ask}"
+    if digest and review.get("digest") and digest != review["digest"]:
+        return f"the code changed after the last review. {ask}"
+    if review["verdict"] != "Ready" and not state.get("review_override"):
+        return (f"the reviewer's verdict is {review['verdict']}. Fix every Must fix item in "
+                f"specs/{state['feature']}/review.md, then ask for a new review. If the user "
+                "disagrees with the findings, they can type: override review: <their reason>")
+    return None
+
+
+def cell(text):
+    return " ".join(str(text).split()).replace("|", "\\|")
+
+
+def pull_request(root, feature, state, review, commands):
+    """Write the pull request summary from the spec files and the checks. Nothing is invented."""
+    requirements = read_spec(root, feature, "requirements.md")
+    tests = read_spec(root, feature, "tests.md")
+    tasks = read_spec(root, feature, "tasks.md")
+    title = re.search(r"^# (.+)$", requirements, re.M)
+    kind, delivery = read_scope(requirements)
+    why = (section(requirements, "Why") or "").split("\n\n")[0].strip()
+    planned = planned_tests(tests)
+    results = section(tasks, "Results") or ""
+    lines = [f"# {title.group(1).strip() if title else feature}", "", why, "",
+             f"**Kind:** {kind} · **Delivery:** {delivery}", "", "## What changed", ""]
+    changed = [name for name in review.get("changed", []) if not name.startswith("specs/")]
+    lines += [f"- `{name}`" for name in changed] or ["- Not recorded."]
+    lines += ["", "## Decisions", ""]
+    for label, block in decisions(requirements):
+        question = block.splitlines()[0].split(":", 1)[-1].strip()
+        chosen, gives = item_value(block, "**Chosen:**"), item_value(block, "**You give up:**")
+        lines.append(f"- **{label}: {question}** {chosen or ''}" + (f" Gives up: {gives}" if gives else ""))
+    lines += ["", "## How it was checked", "", "| Criterion | Checked by | Result |", "|---|---|---|"]
+    confirmed = set(state.get("confirmed", []))
+    for label, text in criteria_texts(requirements):
+        who = checker(planned.get(label, ""))
+        by = ("You, confirmed" if label in confirmed else "You") if who == "you" else "Automated"
+        ticked, proof = evidence(results, label)
+        lines.append(f"| {label}: {cell(text)} | {by} | {cell(proof) if ticked and proof else 'Not recorded'} |")
+    lines.append("")
+    for what, command in commands:
+        lines.append(f"- {what}: `{command}` passed." if command else f"- {what}: none was run.")
+    override = state.get("review_override")
+    lines += ["", "## Review", ""]
+    if not review_needed(requirements):
+        lines.append("Not reviewed: this is a prototype.")
+    elif state.get("review"):
+        lines.append(f"Verdict: {state['review']['verdict']}, on {state['review']['on']}. "
+                     f"Full report: `specs/{feature}/review.md`.")
+        if override:
+            lines.append(f"\nThe developer overrode the review: {override['reason']}")
+    for heading, items in (("Not checked by a person", list_items(section(tasks, "Not checked by you"))),
+                           ("Marked intentional", review.get("allowed", [])),
+                           ("New dependencies", review.get("new_dependencies", [])),
+                           ("Decision records", list_items(section(tasks, "Decision records")))):
+        if items:
+            lines += ["", f"## {heading}", ""] + [f"- {item}" for item in items]
+    explained = counted(state.get("explanations", []))
+    lines += ["", "## Ownership", ""]
+    lines.append(f"The developer explained the code in their own words ({len(explained)} answers, "
+                 f"in `specs/{feature}/tasks.md`)." if explained else
+                 "The developer was not asked to explain the code.")
+    notes = list_items(section(tasks, "Owner notes"))
+    lines += [""] + [f"- {item}" for item in notes] if notes else []
+    lines += ["", "---", f"Planned and checked with Blueprint. Spec: `specs/{feature}/`", ""]
+    path = root / "specs" / feature / "pull-request.md"
+    path.write_text("\n".join(lines), encoding="utf-8")
+    return path.relative_to(root)
 
 
 # --- hooks -------------------------------------------------------------------
@@ -918,6 +1105,10 @@ def prompt(event, root):
                     "The user cancelled the blueprint. Do not build the feature. Keep its spec "
                     "folder and record 'Status: Cancelled' at the top of tasks.md there.",
                     "Blueprint cancelled. The lock is off and the spec is kept.")
+
+    match = OVERRIDE.fullmatch(text)
+    if match:
+        return override_review(root, state, match.group(1).strip())
 
     match = EXPLAIN.fullmatch(text)
     if match:
@@ -1096,6 +1287,10 @@ def finish(root):
             f"{', '.join(review['dependencies'])}. A new package is a decision the user must "
             "accept: add a decision saying what it does, why not write it yourself, and that it "
             "really exists and is maintained, then ask them to accept again. Or remove it.")
+    digest = review["digest"] or current_digest(root)
+    problem = review_problem(root, state, requirements, digest)
+    if problem:
+        problems.append(problem)
     if problems:
         sys.exit(f"Cannot finish:\n{bullets(problems)}")
     # The slow checks come last, and only once everything else is in order.
@@ -1104,6 +1299,8 @@ def finish(root):
         run_tests(root, command) if command else None)
     if failure:
         sys.exit(f"Cannot finish: {failure}")
+    summary = pull_request(root, feature, state, review,
+                           [("Quality command", quality), ("Test command", command)])
     clear_state(root)
     tested = ("The test command passed." if command
               else "No test command was accepted, so no tests were run.")
@@ -1118,7 +1315,8 @@ def finish(root):
     allowed = ("\nMarked intentional, so tell the user each one and its reason:\n"
                + "\n".join(f"  - {item}" for item in review["allowed"])) if review["allowed"] else ""
     print(f"Finished {feature}. Every acceptance criterion has recorded evidence. {tested} {files}"
-          f"{unchecked}{allowed}")
+          f"{unchecked}{allowed}\nPull request summary: {summary}. Show it to the user. It can be "
+          f"the pull request description, for example: gh pr create --body-file {summary}")
 
 
 # --- progress page -----------------------------------------------------------
@@ -1186,18 +1384,20 @@ def progress(root):
         kind=read_scope(requirements)[0], delivery=read_scope(requirements)[1],
         tasks=[{"name": t["name"], "done": t["done"], "current": t is current,
                 "files": t["files"] or [], "phase": t["phase"]} for t in tasks])
-    for label, text in re.findall(r"^- (AC\d+):[ \t]*(.*)$",
-                                  section(requirements, "Acceptance criteria") or "", re.M):
-        result = re.search(rf"^- \[([ xX])\] {label}:[ \t]*(.*)$", results, re.M)
-        proven = bool(result and result.group(1) != " " and result.group(2).strip())
-        data["criteria"].append({"label": label, "text": text.strip(), "proven": proven,
-                                 "evidence": result.group(2).strip() if proven else "",
+    for label, text in criteria_texts(requirements):
+        ticked, proof = evidence(results, label)
+        proven = ticked and bool(proof)
+        data["criteria"].append({"label": label, "text": text, "proven": proven,
+                                 "evidence": proof if proven else "",
                                  "by_you": label in yours,
                                  "confirmed": label in state.get("confirmed", [])})
     data["unchecked"] = bullet_items(section(tasks_text, "Not checked by you"))
     data["quality_command"] = read_quality_command(read_spec(root, feature, "tests.md"))[0]
     data["explained"] = len(counted(state.get("explanations", [])))
     data["explanations_needed"] = explanations_needed(requirements)
+    data["review_needed"] = review_needed(requirements)
+    data["review"] = (state.get("review") or {}).get("verdict")
+    data["review_overridden"] = bool(state.get("review_override"))
     return data
 
 
@@ -1263,7 +1463,7 @@ def serve(root, port):
         print("\nStopped.")
 
 
-HOOKS = {"gate": gate, "scope": scope, "remind": remind, "prompt": prompt}
+HOOKS = {"gate": gate, "scope": scope, "remind": remind, "prompt": prompt, "reviewed": reviewed}
 COMMANDS = {"arm": arm, "check": check, "finish": finish}
 
 

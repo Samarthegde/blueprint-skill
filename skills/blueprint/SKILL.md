@@ -154,7 +154,8 @@ run this on its own, and fix what it reports before asking the user to accept:
 In chat, list each decision in one line: what was chosen, what the user gives up, when it breaks,
 and whether it is lasting. Say which checks are by them, because they will have to do those
 themselves before the feature can finish. Unless it is a prototype, tell them that before it
-finishes they will explain the code in their own words, so they can own it. Add the risks, and the test command, which will run on their machine
+finishes a separate reviewer checks the code with fresh eyes, and they explain the code in their
+own words, so they can own it. Add the risks, and the test command, which will run on their machine
 before the feature can finish. Link both files. Ask whether anything is unclear or wrong, then
 ask them to type exactly:
 

@@ -59,7 +59,15 @@ result, and ask them to type `checked AC11` once they have seen it work. Only th
 counts, and a hook records it. Then record what they saw under Results. If they say it does not
 work, fix it and ask again.
 
-Unless the Scope says Prototype, the user now explains the code in their own words, so they
+Unless the Scope says Prototype, the code now gets a review from someone who did not write it.
+Use the Agent tool with the `blueprint:reviewer` agent, and give it only the feature name:
+nothing about how it went or what you think of it. A hook records its verdict and saves its
+report as `specs/<feature>/review.md`. Fix every Must fix item, tell the user what you changed,
+and ask for a new review; any change to the code after a review makes it stale. Show the user
+the Should fix items and let them choose. If the user disagrees with a Must fix item, they can
+type `override review: <reason>`; never suggest that as a shortcut.
+
+Then, unless the Scope says Prototype, the user explains the code in their own words, so they
 can own it. Ask 2 or 3 questions about this feature's code, such as what happens step by step
 when it is used, what happens when something it depends on fails, and where they would look if
 it broke. They answer by typing `explain:` followed by the answer, and a hook records it. Check
@@ -82,11 +90,16 @@ If no decision is lasting, write "None" there. Fill in the Owner notes, set the 
     python3 "${CLAUDE_PLUGIN_ROOT}/scripts/blueprint.py" finish
 
 It refuses if a file changed that no task lists, if the changes contain slop or packages
-that no decision names, or if the user has not explained the code. Then it runs the quality
+that no decision names, if the user has not explained the code, or if there is no review
+with the verdict Ready made after the last code change. Then it runs the quality
 command and the test command from `tests.md` itself, and refuses if either fails. Fix the cause
 of each slop finding. Only if one is truly intentional, add `blueprint-allow: <reason>` on that
 line or the one above; the user is shown every one. Fix what it reports and run it again. Give the call a longer timeout if the
 tests take more than a minute.
+
+`finish` also writes `specs/<feature>/pull-request.md` from the spec and the checks. Show it to
+the user; it can be the pull request description, so reviewers see the why, the decisions and
+the evidence.
 
 Finish by telling the user what was built, how to try it, and the one thing most likely to need
 their attention later. List anything under Not checked by you, so nothing untested looks

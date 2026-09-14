@@ -76,6 +76,14 @@ knows how to run the project and what not to break.
   it at the end, like the tests.
 - **New packages are decisions.** If a package file gains a dependency that no decision in
   `requirements.md` names, Blueprint refuses to finish until you accept it as a decision.
+- **Fresh-eyes review.** Unless it is a prototype, a reviewer agent that never saw the
+  conversation reads the spec and the code, and ends with Ready or Changes needed. A hook records
+  that verdict directly, so Claude cannot write it, and any later code change makes it stale. If
+  you disagree with the reviewer, type `override review: <reason>`; the reason is shown to
+  whoever reviews the pull request.
+- **Pull request summary.** `finish` writes `specs/<feature>/pull-request.md` from the spec and
+  the checks: why, decisions, what changed, how each criterion was checked, the review, anything
+  not checked by a person, and your explanations. Use it as the pull request description.
 - **Explain it back.** Unless it is a prototype, you explain the code in your own words before it
   finishes, by typing `explain:` and your answer. Claude checks each answer against the code.
 - **Checks by you.** Each check in `tests.md` is Automated or By you. Claude cannot mark a check
@@ -137,6 +145,7 @@ claude --plugin-dir .
 |---|---|
 | `skills/blueprint/SKILL.md` | The planning steps Claude follows |
 | `skills/blueprint/references/build.md` | The build steps, given to Claude after you accept |
+| `agents/reviewer.md` | The reviewer that checks the code with fresh eyes |
 | `skills/blueprint/templates/` | The formats for every file Blueprint writes |
 | `skills/blueprint/references/` (the rest) | The question menu and the research guide format |
 | `scripts/blueprint.py` | The lock, the reminder, the checks and the progress page's server |
