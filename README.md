@@ -9,12 +9,15 @@ working code and be able to explain why it is built that way.
 
 ## Install
 
-You need Claude Code and Python 3 (available as `python3`). From a clone of this repository:
+You need Claude Code and Python 3 (available as `python3`).
 
 ```
-claude plugin marketplace add ./blueprint-skill
+claude plugin marketplace add Samarthegde/blueprint-skill
 claude plugin install blueprint@blueprint
 ```
+
+Then restart Claude Code. To work on Blueprint itself, use the path of your clone instead, such
+as `claude plugin marketplace add ./blueprint-skill`.
 
 ## Use
 
