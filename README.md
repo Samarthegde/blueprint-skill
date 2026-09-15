@@ -19,6 +19,19 @@ claude plugin install blueprint@blueprint
 Then restart Claude Code. To work on Blueprint itself, use the path of your clone instead, such
 as `claude plugin marketplace add ./blueprint-skill`.
 
+## Uninstall
+
+If a feature is in progress, type `cancel blueprint` in Claude Code first. Then:
+
+```
+claude plugin uninstall blueprint@blueprint
+claude plugin marketplace remove blueprint
+```
+
+Restart Claude Code. Your specs in `specs/` and any decision records stay in your projects. A
+project may still have a `.blueprint/` folder, which only holds Blueprint's own state, so you can
+delete it.
+
 ## Use
 
 ```
